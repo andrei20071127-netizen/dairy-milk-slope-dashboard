@@ -1,0 +1,145 @@
+{
+  "assumptions": {
+    "herd_size": 40,
+    "milk_price_per_kg": 34.0,
+    "season_price_multiplier": {
+      "冷季 (12–3月)": 0.96,
+      "涼季 (4–5, 10–11月)": 1.0,
+      "熱季 (6–9月)": 1.06
+    },
+    "milk_density_kg_per_l": 1.03,
+    "bottle_1l_ml": 1000.0,
+    "bottle_936ml_ml": 936.0,
+    "cup_ml": 250.0
+  },
+  "microclimate_comparison": {
+    "available": true,
+    "has_station_comparison": true,
+    "plain_summary": "牛舍內部平均氣溫比外部氣象站高出 +0.16°C、體感熱緊迫指數（THI）高出 +0.68 THI；傍晚 18:00 後牛舍 THI 平均比氣象站 +0.56，白話來說，不能只看氣象站預報就以為牛隻很涼快，牛舍內遮蔽與散熱累積會讓體感落差更明顯。",
+    "barn": {
+      "n_records": 9385,
+      "source_files": [
+        "202511月溫溼度.xlsx",
+        "202512月溫溼度.xlsx",
+        "202601月溫溼度.xlsx",
+        "202602月溫溼度.xlsx",
+        "202603月溫溼度.xlsx",
+        "202604月溫溼度.xlsx",
+        "202605月溫溼度.xlsx",
+        "202606月溫溼度.xlsx",
+        "202607月溫溼度.xlsx",
+        "202608月溫溼度.xlsx",
+        "202609月溫溼度.xlsx",
+        "202610月溫溼度.xlsx",
+        "202611月溫溼度.xlsx"
+      ],
+      "temp_mean": 24.21,
+      "rh_mean": 76.9,
+      "thi_mean": 73.33,
+      "thi_ge_78_pct": 34.2,
+      "night_18plus_thi_mean": 72.87,
+      "night_18plus_thi_ge_78_pct": 32.7
+    },
+    "station": {
+      "n_records": 8715,
+      "source_files": [
+        "202511.csv",
+        "202512.csv",
+        "202601.csv",
+        "202602.csv",
+        "202603.csv",
+        "202604.csv",
+        "202605.csv",
+        "202606.csv",
+        "202607.csv",
+        "202608.csv",
+        "202609.csv",
+        "202610.csv",
+        "202611.csv"
+      ],
+      "temp_mean": 24.09,
+      "rh_mean": 74.5,
+      "thi_mean": 72.69,
+      "thi_ge_78_pct": 31.1,
+      "night_18plus_thi_mean": 72.27,
+      "night_18plus_thi_ge_78_pct": 29.3
+    },
+    "delta": {
+      "aligned_hours": 8431,
+      "temp_diff_c": 0.16,
+      "rh_diff_pct_pts": 2.3,
+      "thi_diff": 0.68,
+      "night_18plus_thi_diff": 0.56
+    },
+    "skipped_files": []
+  },
+  "economic_translation": {
+    "overall_avg_daily_slope": {
+      "label": "全群平均每日乳量斜率",
+      "season": "涼季 (4–5, 10–11月)",
+      "herd_size": 40,
+      "effective_price_per_kg": 34.0,
+      "delta_milk_per_cow_kg": -0.005,
+      "total_herd_milk_kg": -0.19,
+      "estimated_value_ntd": -6.0,
+      "equiv_bottles_936ml": -0.2,
+      "equiv_bottles_1000ml": -0.2,
+      "equiv_cups_250ml": -0.7,
+      "everyday_summary": "以 40 頭牛、乳價約 34.0 元/kg 估算，全群平均每日乳量斜率讓全群生乳減少約 0.2 kg（產值減少約 6 元）；白話換算相當於每天少／多約 0 瓶（936 mL）或 0 瓶（1,000 mL）鮮乳，約 1 杯（250 mL）鮮奶的原料。"
+    },
+    "avg_drop_day_slope": {
+      "label": "乳量下滑日的平均單日跌幅（熱季基準）",
+      "season": "熱季 (6–9月)",
+      "herd_size": 40,
+      "effective_price_per_kg": 36.04,
+      "delta_milk_per_cow_kg": -0.584,
+      "total_herd_milk_kg": -23.36,
+      "estimated_value_ntd": -842.0,
+      "equiv_bottles_936ml": -24.2,
+      "equiv_bottles_1000ml": -22.7,
+      "equiv_cups_250ml": -90.7,
+      "everyday_summary": "以 40 頭牛、乳價約 36.0 元/kg 估算，乳量下滑日的平均單日跌幅（熱季基準）讓全群生乳減少約 23.4 kg（產值減少約 842 元）；白話換算相當於每天少／多約 24 瓶（936 mL）或 23 瓶（1,000 mL）鮮乳，約 91 杯（250 mL）鮮奶的原料。"
+    },
+    "by_season": {
+      "冷季 (12–3月)": {
+        "label": "冷季 (12–3月)平均每日斜率",
+        "season": "冷季 (12–3月)",
+        "herd_size": 40,
+        "effective_price_per_kg": 32.64,
+        "delta_milk_per_cow_kg": -0.053,
+        "total_herd_milk_kg": -2.13,
+        "estimated_value_ntd": -70.0,
+        "equiv_bottles_936ml": -2.2,
+        "equiv_bottles_1000ml": -2.1,
+        "equiv_cups_250ml": -8.3,
+        "everyday_summary": "以 40 頭牛、乳價約 32.6 元/kg 估算，冷季 (12–3月)平均每日斜率讓全群生乳減少約 2.1 kg（產值減少約 70 元）；白話換算相當於每天少／多約 2 瓶（936 mL）或 2 瓶（1,000 mL）鮮乳，約 8 杯（250 mL）鮮奶的原料。"
+      },
+      "涼季 (4–5, 10–11月)": {
+        "label": "涼季 (4–5, 10–11月)平均每日斜率",
+        "season": "涼季 (4–5, 10–11月)",
+        "herd_size": 40,
+        "effective_price_per_kg": 34.0,
+        "delta_milk_per_cow_kg": 0.015,
+        "total_herd_milk_kg": 0.6,
+        "estimated_value_ntd": 21.0,
+        "equiv_bottles_936ml": 0.6,
+        "equiv_bottles_1000ml": 0.6,
+        "equiv_cups_250ml": 2.3,
+        "everyday_summary": "以 40 頭牛、乳價約 34.0 元/kg 估算，涼季 (4–5, 10–11月)平均每日斜率讓全群生乳增加約 0.6 kg（產值增加約 21 元）；白話換算相當於每天少／多約 1 瓶（936 mL）或 1 瓶（1,000 mL）鮮乳，約 2 杯（250 mL）鮮奶的原料。"
+      },
+      "熱季 (6–9月)": {
+        "label": "熱季 (6–9月)平均每日斜率",
+        "season": "熱季 (6–9月)",
+        "herd_size": 40,
+        "effective_price_per_kg": 36.04,
+        "delta_milk_per_cow_kg": 0.012,
+        "total_herd_milk_kg": 0.47,
+        "estimated_value_ntd": 17.0,
+        "equiv_bottles_936ml": 0.5,
+        "equiv_bottles_1000ml": 0.5,
+        "equiv_cups_250ml": 1.8,
+        "everyday_summary": "以 40 頭牛、乳價約 36.0 元/kg 估算，熱季 (6–9月)平均每日斜率讓全群生乳增加約 0.5 kg（產值增加約 17 元）；白話換算相當於每天少／多約 0 瓶（936 mL）或 0 瓶（1,000 mL）鮮乳，約 2 杯（250 mL）鮮奶的原料。"
+      }
+    }
+  }
+}
