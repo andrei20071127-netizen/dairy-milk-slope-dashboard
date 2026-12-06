@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>牧場微氣候、乳量動態與智慧預警平台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+</head>
+<body>
+  <!-- 牧場主題視覺橫幅 -->
+  <header class="hero-banner">
+    <div class="hero-overlay">
+      <div class="hero-content">
+        <span class="badge-pill">智慧酪農微氣候與乳量分析專題</span>
+        <h1>🐄 牛舍微氣候、乳量動態與價值預警平台</h1>
+        <p>先看牛舍微氣候與乳量趨勢，再對照未來推估風險，安排預防性巡視。</p>
+      </div>
+    </div>
+  </header>
+
+  <!-- 四個獨立功能分頁導覽列 -->
+  <nav class="nav-tabs">
+    <button class="tab-btn active" data-tab="page-core1" onclick="switchPage('page-core1', this)">
+      📋 核心一：微氣候與歷史明細查詢
+    </button>
+    <button class="tab-btn" data-tab="page-core2" onclick="switchPage('page-core2', this)">
+      🥛 核心二：牛奶價值與產值模擬
+    </button>
+    <button class="tab-btn" data-tab="page-core3" onclick="switchPage('page-core3', this)">
+      📈 核心三：趨勢互動與未來預測
+    </button>
+    <button class="tab-btn" data-tab="page-expert" onclick="switchPage('page-expert', this)">
+      🔬 專家深度模式：研究圖表與模型解析
+    </button>
+  </nav>
+
+  <div id="alert-banner" class="alert-banner hidden"></div>
+
+  <main class="container">
+    <!-- 分頁 1：核心一完整頁面 -->
+    <section id="page-core1" class="page-section active">
+      <div class="card">
+        <div class="tldr-banner"><strong>一句話重點</strong> 檢視研究年度內的舍內外微氣候差異與歷史乳量明細；資料日期與檢視對象以查詢條件為準。</div>
+        <div class="section-header">
+          <div>
+            <h2>核心一：牛舍微氣候落差與完整歷史資料調閱</h2>
+            <p id="context-badge" class="context-tag">尚未查詢歷史明細</p>
+          </div>
+        </div>
+        <p id="micro-summary" class="plain-text"></p>
+        <div class="kpi-grid" id="micro-kpis"></div>
+
+        <div class="page-controls history-controls" aria-label="歷史明細查詢條件">
+          <label>檢視對象
+            <select id="history-cow-select">
+              <option value="ALL">全群每日平均</option>
+            </select>
+          </label>
+          <label>起始日
+            <input type="date" id="history-start-date" value="2025-11-01" min="2025-11-01" max="2026-10-31" />
+          </label>
+          <label>結束日
+            <input type="date" id="history-end-date" value="2026-10-31" min="2025-11-01" max="2026-10-31" />
+          </label>
+          <label>乳價季別
+            <select id="history-season-select">
+              <option value="全部季節">全部季節</option>
+              <option value="冷季 (12–3月)">冷季 (12–3月)</option>
+              <option value="涼季 (4–5, 10–11月)">涼季 (4–5, 10–11月)</option>
+              <option value="熱季 (6–9月)">熱季 (6–9月)</option>
+            </select>
+          </label>
+          <button class="primary-btn" onclick="queryHistory()">查詢歷史明細</button>
+        </div>
+
+        <div id="history-prompt" class="empty-state">
+          請確認上方檢視對象、日期區間與乳價季別後，點擊「查詢歷史明細」展開逐日數據。
+        </div>
+        <details id="history-results" class="history-disclosure" hidden>
+          <summary>
+            <span>歷史明細表</span>
+            <span id="table-count" class="muted-text">共 0 筆</span>
+          </summary>
+          <div class="table-toolbar">
+            <input type="text" id="table-filter" placeholder="篩選日期、季別或狀態（例如 2025-11、熱季、明顯下滑）..." oninput="renderTable()" />
+          </div>
+          <div class="table-wrap-full history-table-scroll">
+          <table id="records-table">
+            <thead>
+              <tr>
+                <th onclick="sortBy('date')">日期 ↕</th>
+                <th>資料對象</th>
+                <th onclick="sortBy('season')">季別 ↕</th>
+                <th onclick="sortBy('milk')">乳量 (kg) ↕</th>
+                <th onclick="sortBy('slope')">每日變化量 ↕</th>
+                <th>與前次紀錄間隔</th>
+                <th onclick="sortBy('thi72_hours')">THI≥72 時數</th>
+                <th onclick="sortBy('thi72_pct')">THI≥72 比例</th>
+                <th onclick="sortBy('thi72_longest_hours')">THI≥72 最長連續</th>
+                <th onclick="sortBy('thi72_excess_unit_hours')">THI≥72 超額累積</th>
+                <th onclick="sortBy('thi78_hours')">THI≥78 時數</th>
+                <th onclick="sortBy('thi78_pct')">THI≥78 比例</th>
+                <th onclick="sortBy('thi78_longest_hours')">THI≥78 最長連續</th>
+                <th onclick="sortBy('thi78_excess_unit_hours')">THI≥78 超額累積</th>
+                <th>夜間 THI&lt;68 最長降溫</th>
+                <th>夜間 THI≥78 比例</th>
+                <th>有效感測（日/夜）</th>
+                <th>前 7 日偏差</th>
+                <th>冷季基準偏差</th>
+                <th>DIM/Parity 校正</th>
+                <th>狀態判讀</th>
+              </tr>
+            </thead>
+            <tbody id="records-tbody"></tbody>
+          </table>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- 分頁 2：核心二完整頁面 -->
+    <section id="page-core2" class="page-section">
+      <div class="card">
+        <div class="tldr-banner"><strong>一句話重點</strong> 乳量少掉的重量可以換算成鮮奶瓶數與估計產值，方便理解影響規模；這是估算，不是實際帳款。</div>
+        <h2>核心二：乳量變化與日常鮮奶價值換算</h2>
+        <p id="value-range-note" class="muted-text">價值模擬沿用核心一最近一次查詢的歷史區間。</p>
+        <div class="page-controls value-controls" aria-label="價值模擬條件">
+          <label>牧場牛隻頭數
+            <input type="number" id="herd-size" value="40" min="1" max="2000" />
+          </label>
+          <label>基準乳價 (元/kg)
+            <input type="number" id="base-price" value="34" min="5" max="200" step="0.5" />
+          </label>
+          <button class="primary-btn" onclick="refreshValueSimulation()">更新價值模擬</button>
+        </div>
+        <p id="value-plain-text" class="plain-text">請先在核心一選定歷史區間並查詢，再進行牛奶價值模擬。</p>
+        <p class="plain-text">天氣悶熱時，乳牛散熱與採食可能受影響，產乳量也可能跟著變動；是否由熱造成，仍要一起檢查健康、飼料、飲水和擠乳紀錄。</p>
+        <div id="value-cards" class="pack-grid"></div>
+        <p class="muted-text">估算算式：全群乳量變化 × 季別乳價 × 牧場頭數；鮮奶體積以生乳密度 1.03 kg/L 換算。乳價季別倍率沿用專案假設：冷季 0.96、涼季 1.00、熱季 1.06，實際價格請以牧場合約更新。</p>
+      </div>
+      <div class="card">
+        <h3>不同牧場規模（頭數）在乳量下滑日的單日損失對照</h3>
+        <p class="muted-text">以目前篩選區間的「下滑日平均單日跌幅」與「當季乳價」推算，協助評估不同規模牧場的經濟影響。</p>
+        <div id="scale-chart" class="chart-box-md"></div>
+      </div>
+    </section>
+
+    <!-- 分頁 3：核心三完整頁面 -->
+    <section id="page-core3" class="page-section">
+      <div class="card">
+        <div class="tldr-banner"><strong>歷史走勢</strong> 僅顯示所選日期區間的實測乳量；點選日期可載入前後 7 日診斷。</div>
+        <h2>過去歷史乳量走勢與單日診斷</h2>
+        <div class="page-controls history-controls" aria-label="歷史走勢條件">
+          <label>檢視對象
+            <select id="trend-cow-select">
+              <option value="ALL">全群每日平均</option>
+            </select>
+          </label>
+          <label>起始日
+            <input type="date" id="trend-start-date" value="2025-11-01" min="2025-11-01" max="2026-10-31" />
+          </label>
+          <label>結束日
+            <input type="date" id="trend-end-date" value="2026-10-31" min="2025-11-01" max="2026-10-31" />
+          </label>
+          <button class="primary-btn" onclick="queryTrendHistory()">查詢歷史走勢</button>
+        </div>
+        <p id="trend-context" class="context-tag">尚未查詢歷史走勢</p>
+        <div id="history-trend-chart" class="chart-box-lg"></div>
+        <div class="date-inspect-header">
+          <div>
+            <h3>📅 指定日期單日診斷與前後 7 日變化</h3>
+            <p class="muted-text">只使用所選歷史檢視對象的實測資料；資料缺日不會補線。</p>
+          </div>
+          <label class="inline-picker">選擇檢視日期：
+            <input type="date" id="inspect-date" onchange="renderSingleDateInspect()" disabled />
+          </label>
+        </div>
+        <div id="inspect-kpis" class="kpi-grid"></div>
+        <p id="inspect-gap-note" class="data-gap-note">先查詢上方歷史走勢，再選取圖表日期檢視診斷。</p>
+        <div id="inspect-chart" class="chart-box-md"></div>
+      </div>
+
+      <div class="card forecast-card">
+        <div class="tldr-banner"><strong>未來推估</strong> 預測以最新乳量紀錄為基準，不與上方歷史圖拼接；CWA 資料只在日期對齊時納入，區間為模型估計範圍而非保證。</div>
+        <h2>未來乳量走向與天氣風險推估</h2>
+        <div class="page-controls forecast-controls" aria-label="未來預測條件">
+          <label>推估天數
+            <input type="number" id="forecast-horizon" value="7" min="1" max="7" step="1" onchange="executeForecast()" />
+          </label>
+          <label>氣溫情境調整 (°C)
+            <input type="number" id="forecast-temp-shift" value="0" min="-2" max="5" step="0.5" onchange="executeForecast()" />
+          </label>
+          <label>資料基準
+            <select id="forecast-weather-basis" onchange="executeForecast()">
+              <option value="latest">最新實測基準</option>
+              <option value="cwa">結合 CWA 天氣預報</option>
+            </select>
+          </label>
+          <button class="primary-btn" onclick="executeForecast()">執行未來推估</button>
+        </div>
+        <p id="future-forecast-note" class="data-gap-note">設定推估條件後點擊「執行未來推估」。</p>
+        <div id="future-forecast-chart" class="chart-box-lg"></div>
+        <div id="future-forecast-summary" class="forecast-summary-grid"></div>
+        <section class="operations-card" aria-labelledby="operations-title">
+          <div class="section-header">
+            <div>
+              <h3 id="operations-title">🐄 未來風險／敏感度優先巡視清單</h3>
+              <p class="muted-text">依目前推估天數、氣溫情境及可對齊的外站預報，結合個體歷史夜間熱敏感度與乳量趨勢排序；僅供未來預防性巡視參考。</p>
+            </div>
+            <button id="refresh-operations-button" class="secondary-btn" onclick="executeForecast()">更新現場清單</button>
+          </div>
+          <p id="operations-context" class="data-gap-note">先執行未來推估，再產生未來預防性提醒線索。</p>
+          <div class="action-toolbar">
+            <label>清單篩選
+              <select id="operations-filter" onchange="renderOperations()">
+                <option value="all">全部提醒</option>
+                <option value="high">高風險優先</option>
+                <option value="sensitive">夜間熱敏感</option>
+                <option value="drop">乳量趨勢下滑</option>
+                <option value="data-quality">資料異常／缺漏待核查</option>
+              </select>
+            </label>
+            <span id="operations-count" class="muted-text"></span>
+          </div>
+          <div class="table-wrap-full">
+            <table>
+              <thead>
+                <tr><th>牛號</th><th>最新紀錄日與趨勢</th><th>夜間熱敏感度</th><th>未來風險／提醒等級</th><th>建議優先檢查</th></tr>
+              </thead>
+              <tbody id="operations-tbody">
+                <tr><td colspan="5">執行未來推估後載入預防性巡視名單。</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="operations-footnote">夜間熱敏感度為歷史描述性關聯（至少 15 筆有效紀錄），不是因果或個體診斷。THI 使用每日預報代理值，非逐時夜間預報。若外站預報日期與乳量推估日期未對齊，名單會明確標示未套用外站熱負荷；個別乳量異常只在該牛列標示待核查，不會將整份清單判為無效。</p>
+        </section>
+        <h3>🌦️ CWA 一週預報：外站天氣與估計牛舍熱負荷</h3>
+        <p class="muted-text">每日預報按實際涵蓋時數加權，舍內 THI 為歷史舍內外 ΔTHI 情境推估，不是實測。點圖可查看逐日預測涵蓋時數。</p>
+        <div id="weather-forecast-chart" class="chart-box-md"></div>
+        <p id="weather-forecast-note" class="data-gap-note"></p>
+      </div>
+    </section>
+
+    <!-- 分頁 4：專家深度模式完整頁面 -->
+    <section id="page-expert" class="page-section">
+      <div class="card">
+        <div class="tldr-banner"><strong>一句話重點</strong> 研究圖表用來找值得追查的模式；相關不等於因果，請同時看定義、資料筆數和缺值。</div>
+        <h2>🔬 預測模型架構、驗證指標與特徵權重</h2>
+        <p id="model-metrics" class="plain-text"></p>
+        <p class="muted-text">MAE（平均絕對誤差）是測試資料中預測與實際乳量斜率平均相差多少公斤；數值越小通常代表預測較接近，但仍須留意樣本期間與季節。</p>
+        <div id="feature-weights-grid" class="kpi-grid"></div>
+        <h3>多變量斜率預測模型：迴歸係數與 95% CI</h3>
+        <p id="forecast-coefficient-summary" class="muted-text"></p>
+        <div id="forecast-coefficient-chart" class="chart-box-lg"></div>
+        <div id="forecast-coefficient-table" class="table-wrap-full"></div>
+        <p class="muted-text">圖中橫線為係數 95% CI，虛線為 β=0；表格附各係數 p-value 與模型 R²。時間序列自相關可能使傳統 OLS 推論偏樂觀，需配合測試集 MAE 判讀。</p>
+      </div>
+
+      <div class="card">
+        <h2>📖 核心指標名詞與判讀說明</h2>
+        <div id="indicator-glossary" class="glossary-grid"></div>
+      </div>
+
+      <div class="card">
+        <h2>🌡️ Lag-response 熱負荷關聯（L0–L7）</h2>
+        <p class="muted-text">Lk 表示日期 t−k 的熱負荷與日期 t 的前 7 日乳量偏差之關聯。色彩表示 Pearson r、格內顯示迴歸斜率 β；工具提示含斜率 95% CI、R²、p-value 與 n。相關不代表因果。</p>
+        <div id="lag-heatmap" class="chart-box-lg"></div>
+        <div id="lag-model-summary" class="muted-text"></div>
+      </div>
+
+      <div class="card">
+        <h2>🏠 CWA C0AC7 氣象站與牛舍差異</h2>
+        <p id="station-delta-note" class="muted-text"></p>
+        <div id="station-delta-kpis" class="kpi-grid"></div>
+        <div id="barn-diurnal-chart" class="chart-box-md"></div>
+        <p id="station-weather-status" class="data-gap-note"></p>
+      </div>
+
+      <div class="card">
+        <h2>🔎 牛號 11025 原始值極端值核查</h2>
+        <p class="muted-text">只列出候選異常供人工判讀；漏擠、感測器異常與健康事件是可能原因，不作自動清洗或診斷。</p>
+        <div id="cow-audit-report" class="table-wrap-full"></div>
+      </div>
+
+      <div class="card">
+        <h2>🕔 AM/PM 雙時段乳量結構</h2>
+        <p id="session-analysis-note" class="muted-text"></p>
+        <div id="session-associations" class="kpi-grid"></div>
+        <div class="model-plot-grid">
+          <article class="model-plot-card">
+            <h3>PM：同日 THI≥72 超額 vs. PM 乳量</h3>
+            <p id="session-PM-model-summary" class="muted-text"></p>
+            <div id="session-PM-chart" class="chart-box-md"></div>
+          </article>
+          <article class="model-plot-card">
+            <h3>AM：前夜 THI≥78 超額 vs. AM 乳量</h3>
+            <p id="session-AM-model-summary" class="muted-text"></p>
+            <div id="session-AM-chart" class="chart-box-md"></div>
+          </article>
+        </div>
+        <p id="dim-parity-model-note" class="data-gap-note">DIM／Parity 欄位尚未提供，無法繪製含泌乳天數與胎次校正的個體模型圖；不以未校正模型冒充校正結果。</p>
+      </div>
+
+      <div class="card">
+        <h2>📊 專題核心分析圖表與指標詳細解析</h2>
+        <p class="muted-text">每張圖表皆附上對應的核心指標定義與判讀重點，方便深入檢視微氣候、斜率與回復軌跡。</p>
+        <div id="research-gallery" class="gallery-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
