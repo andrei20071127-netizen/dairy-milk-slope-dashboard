@@ -3,16 +3,17 @@ let sortKey = "date";
 let sortAsc = true;
 let scaleChart = null;
 let historyTrendChart = null;
-let futureForecastChart = null;
-let weatherForecastChart = null;
+let simulationMilkChart = null;
+let simulationThiChart = null;
+let yieldResidualChart = null;
+let yieldResidualSensitivityChart = null;
 let inspectChart = null;
-let lagHeatmapChart = null;
 let barnDiurnalChart = null;
 let forecastCoefficientChart = null;
 let sessionModelCharts = { PM: null, AM: null };
+let yieldResidualAssociationCharts = [];
 let operationsData = { priority_cows: [] };
 let nightHeatByMilkDate = {};
-let lagResponseData = null;
 let inspectRecords = [];
 let inspectWindowDate = null;
 let trendRecords = [];
@@ -21,6 +22,11 @@ let historyQueried = false;
 let historyTrendClickHandler = null;
 let latestForecastData = null;
 let latestForecastParams = null;
+let forecastRequestId = 0;
+let latestSimulationData = null;
+let simulationRequestId = 0;
+let yieldResidualData = null;
+let expandedSimulationCowIds = new Set();
 
 function switchPage(pageId, btnEl) {
   document.querySelectorAll(".page-section").forEach((el) => el.classList.remove("active"));
@@ -30,7 +36,11 @@ function switchPage(pageId, btnEl) {
 
   setTimeout(() => {
     resizeCharts();
-    if (pageId === "page-core3" && !latestForecastData) executeForecast();
+    if (pageId === "page-core3") {
+      if (!latestForecastData) executeForecast();
+      if (!latestSimulationData) loadSimulationForecast();
+    }
+    if (pageId === "page-expert" && !yieldResidualData) loadYieldResiduals();
   }, 50);
 }
 
@@ -38,12 +48,14 @@ function resizeCharts() {
   [
     scaleChart,
     historyTrendChart,
-    futureForecastChart,
-    weatherForecastChart,
+    simulationMilkChart,
+    simulationThiChart,
+    yieldResidualChart,
+    yieldResidualSensitivityChart,
     inspectChart,
-    lagHeatmapChart,
     barnDiurnalChart,
     forecastCoefficientChart,
+    ...yieldResidualAssociationCharts,
     ...Object.values(sessionModelCharts),
   ].forEach((chart) => chart?.resize());
 }
@@ -89,8 +101,12 @@ async function fetchJson(url) {
 }
 
 async function loadCore1Summary() {
-  const data = await fetchJson("/api/overview-summary");
+  const [data, weather] = await Promise.all([
+    fetchJson("/api/overview-summary"),
+    fetchJson("/api/weather"),
+  ]);
   renderMicroclimateSummary(data.microclimate || {});
+  renderStationWeatherStatus(weather);
 }
 
 function historyParamsFromControls(prefix, includeSeason = false) {
@@ -114,7 +130,18 @@ function paramsToQuery(params) {
 async function queryHistory() {
   const button = document.querySelector("#page-core1 .history-controls button");
   const params = historyParamsFromControls("history", true);
+  const context = document.getElementById("context-badge");
+  const targetLabel = params.cow_id === "ALL"
+    ? "全群每日平均"
+    : `個別牛號：${params.cow_id}`;
+  currentRecords = [];
+  historyQueried = false;
+  lastHistoryParams = null;
+  renderTable();
+  context.textContent =
+    `目前檢視：${targetLabel} ｜ 日期區間：${params.start_date} ～ ${params.end_date} ｜ 季別篩選：${params.season} ｜ 查詢中`;
   if (params.start_date > params.end_date) {
+    context.textContent = `目前檢視：${targetLabel} ｜ 日期區間無效，舊資料已清除。`;
     showError("歷史查詢起始日不能晚於結束日。");
     return;
   }
@@ -132,6 +159,12 @@ async function queryHistory() {
     renderCore1(result);
     await refreshValueSimulation();
   } catch (error) {
+    currentRecords = [];
+    historyQueried = false;
+    lastHistoryParams = null;
+    renderTable();
+    context.textContent =
+      `目前檢視：${targetLabel} ｜ 日期區間：${params.start_date} ～ ${params.end_date} ｜ 查詢失敗，舊資料已清除。`;
     showError(`歷史明細查詢失敗：${error.message}`);
   } finally {
     button.disabled = false;
@@ -177,9 +210,15 @@ function renderCore1(data) {
 
 function historyAvailabilityNote(data, records) {
   if (records.length) return "";
+  const requested = data.applied_range;
+  const selectedRange = requested
+    ? `所選區間 ${requested.start}～${requested.end}`
+    : "所選區間";
   const range = data.available_data_range;
-  if (!range) return " ｜ 此檢視對象目前沒有可用乳量資料。";
-  return ` ｜ 所選區間沒有紀錄；此檢視對象資料範圍為 ${range.start}～${range.end}（${range.record_count} 筆）。`;
+  if (!range) {
+    return ` ｜ ${selectedRange}沒有紀錄；此檢視對象在載入的乳量資料中沒有有效紀錄。`;
+  }
+  return ` ｜ ${selectedRange}沒有紀錄；此檢視對象完整資料範圍為 ${range.start}～${range.end}（${range.record_count} 筆）。`;
 }
 
 function renderMicroclimateSummary(micro) {
@@ -196,6 +235,22 @@ function renderMicroclimateSummary(micro) {
   document.getElementById("micro-kpis").innerHTML = kpis
     .map((k) => `<div class="kpi-item"><div class="kpi-label">${k.label}</div><div class="kpi-val">${k.val}</div></div>`)
     .join("");
+}
+
+function renderStationWeatherStatus(weather) {
+  const target = document.getElementById("station-weather-status");
+  const observation = weather?.observation || {};
+  const current = observation.data || {};
+  const forecast = weather?.forecast || {};
+  const forecastRows = Array.isArray(forecast.data) ? forecast.data : [];
+  const currentText = observation.data
+    ? `外站觀測 ${current.observed_at || "時間未知"}：${current.temperature_c ?? "—"}°C、RH ${current.relative_humidity_pct ?? "—"}%。`
+    : `目前沒有可用的 CWA 外站觀測：${observation.warning || "無資料"}。`;
+  const forecastText = forecastRows.length
+    ? `外站預報可用 ${forecastRows.length} 日，僅供舍內外微氣候情境對照。`
+    : `外站預報不可用：${forecast.warning || "無資料"}。`;
+  target.textContent =
+    `${currentText} ${forecastText} 外站資料不代表牛舍實測 THI，不進入乳量模型或預警評分。`;
 }
 
 async function loadOperations() {
@@ -215,52 +270,61 @@ async function loadOperations() {
 function renderOperations() {
   const forecast = latestForecastData;
   const forecastRows = forecast?.forecasts || [];
-  const weatherMeta = forecast?.weather_forecast || {};
   const params = latestForecastParams || {};
-  const thermalValues = forecastRows
-    .map((item) => item.weather?.estimated_barn_thi)
-    .filter((value) => value != null && Number.isFinite(Number(value)))
-    .map(Number);
-  const severeDays = thermalValues.filter((value) => value >= 78).length;
-  const warmDays = thermalValues.filter((value) => value >= 72).length;
-  const hasAlignedWeather = thermalValues.length > 0;
-  const tempShift = Number(params.temp_shift_c || 0);
-  const heatPressure = hasAlignedWeather
-    ? Math.min(2, (severeDays / thermalValues.length) * 2 +
-      (warmDays / thermalValues.length) * 0.75)
-    : Math.max(0, tempShift) / 5;
   const horizon = forecastRows.length || Number(params.horizon_days || 0);
-  const asOfDate = weatherMeta.milk_data_as_of || "—";
-  const weatherContext = hasAlignedWeather
-    ? `有 ${thermalValues.length} 天外站預報與乳量推估日期對齊（THI≥78 ${severeDays} 天、THI≥72 ${warmDays} 天）。`
-    : `未取得與乳量推估日期對齊的外站熱負荷；${params.weather_basis === "cwa" ? "CWA 預報不作日期平移套用" : "目前依最新實測基準與氣溫情境排序"}。`;
+  const forecastContext = forecast?.forecast_context || {};
+  const yieldBaseline = operationsData.yield_baseline || {};
+  const heatAssociation = yieldBaseline.strongest_negative_heat_association;
+  const exposureLabels = {
+    thi_mean: "每日平均 THI",
+    thi_max: "每日最高 THI",
+    thi72_hours: "THI≥72 時數",
+    thi72_excess_unit_hours: "THI≥72 超額累積",
+    thi78_hours: "THI≥78 時數",
+    thi78_excess_unit_hours: "THI≥78 超額累積",
+    night_thi72_excess_unit_hours: "夜間 THI≥72 超額累積",
+    night_thi78_excess_unit_hours: "夜間 THI≥78 超額累積",
+  };
+  const heatSummary = heatAssociation
+    ? `歷史最負向熱負荷關聯：${exposureLabels[heatAssociation.exposure] || heatAssociation.exposure} ` +
+      `L${heatAssociation.lag_days}，r=${heatAssociation.correlation}（n=${heatAssociation.n_days} 日期）。`
+    : "目前沒有足夠日期估計負向 THI／殘差關聯。";
   document.getElementById("operations-context").textContent =
-    `推估基準資料截至 ${asOfDate}（推估未來 ${horizon} 天情境）。` +
-    `以下為未來 ${horizon} 天預防性提醒線索；${weatherContext}` +
-    `氣溫情境調整 ${tempShift > 0 ? "+" : ""}${tempShift}°C。`;
+    `模型參考基準截至 ${forecastContext.milk_data_as_of || "—"}（未來 ${horizon} 天情境）。` +
+    `個體 LMM 基準可用 ${operationsData.priority_cows.filter((cow) => cow.yield_residual_kg != null).length} 頭；` +
+    `${heatSummary} ` +
+    `${yieldBaseline.reason || "殘差關聯僅供探索性排序，不代表因果。"}`;
 
   const filter = document.getElementById("operations-filter").value;
   const cows = (operationsData.priority_cows || [])
     .map((cow) => {
-      const sensitivity = cow.heat_sensitivity_per_10pct == null
-        ? null
-        : Number(cow.heat_sensitivity_per_10pct);
+      const sensitivity = cow.heat_residual_correlation == null
+        ? null : Number(cow.heat_residual_correlation);
       const sensitivityScore = sensitivity != null && Number.isFinite(sensitivity)
-        ? Math.min(2, Math.max(0, -sensitivity) / 0.3)
+        ? Math.min(1.5, Math.max(0, -sensitivity) * 5)
         : 0;
       const slope = cow.slope_per_day == null ? null : Number(cow.slope_per_day);
       const trendScore = slope != null && Number.isFinite(slope)
-        ? (slope <= -0.5 ? 1.2 : slope <= -0.2 ? 0.6 : 0)
+        ? (slope <= -0.6 ? 1.2 : slope <= -0.2 ? 0.6 : 0)
         : 0;
-      const riskScore = heatPressure + heatPressure * sensitivityScore * 0.75 + trendScore;
-      const riskLevel = !hasAlignedWeather && tempShift <= 0
+      const residualZ = cow.yield_residual_z == null
+        ? null : Number(cow.yield_residual_z);
+      const residualScore = residualZ != null && Number.isFinite(residualZ)
+        ? Math.min(2, Math.max(0, -residualZ))
+        : 0;
+      const riskScore = residualScore + sensitivityScore + trendScore;
+      const riskLevel = cow.data_quality_flags?.length
         ? "情境待核對"
-        : riskScore >= 2.5
+        : residualZ != null && residualZ <= -2 && slope != null && slope < 0
           ? "高風險"
-          : riskScore >= 0.8 ? "中度留意" : "低度留意";
+          : (
+            (residualZ != null && residualZ <= -1)
+            || (slope != null && slope <= -0.5)
+            || sensitivityScore >= 1
+          ) ? "中度留意" : "低度留意";
       const flags = cow.data_quality_flags || [];
       const recommendation = riskLevel === "情境待核對"
-        ? "外站熱負荷未對齊；先核對未來天氣，再按例巡查風扇、噴淋及供水"
+        ? "資料品質待核對；先確認乳量日期、健康與乾乳／移群紀錄，再依場內 SOP 巡視"
         : riskLevel === "高風險"
         ? "優先巡視採食與飲水；確認風扇、噴淋及飲水槽，依場內 SOP 處置"
         : riskLevel === "中度留意"
@@ -277,7 +341,8 @@ function renderOperations() {
     })
     .filter((cow) => {
     if (filter === "high") return cow.riskLevel === "高風險";
-    if (filter === "sensitive") return cow.heat_sensitivity_per_10pct != null;
+      if (filter === "medium") return cow.riskLevel === "中度留意";
+    if (filter === "sensitive") return cow.heat_residual_correlation != null;
     if (filter === "drop") return cow.daily_drop_alert;
     if (filter === "data-quality") return cow.data_quality_flags?.length > 0;
     return true;
@@ -287,24 +352,33 @@ function renderOperations() {
     `顯示 ${cows.length} 頭｜高風險 ${cows.filter((cow) => cow.riskLevel === "高風險").length} 頭`;
   document.getElementById("operations-tbody").innerHTML = cows.length
     ? cows.map((cow) => {
-      const sensitivity = cow.heat_sensitivity_per_10pct == null
-        ? "資料不足"
-        : `${cow.heat_sensitivity_per_10pct > 0 ? "+" : ""}${cow.heat_sensitivity_per_10pct} kg/頭/天／夜間熱增加 10%（n=${cow.sensitivity_observations}）`;
+      const sensitivity = cow.heat_residual_correlation == null
+        ? "THI 殘差關聯資料不足"
+        : `${cow.heat_exposure_metric} L${cow.heat_exposure_lag_days}：r=${cow.heat_residual_correlation}，` +
+          `β=${cow.heat_residual_slope_kg_per_unit} kg／單位（n=${cow.heat_sensitivity_observations}）`;
       const slope = cow.slope_per_day;
       const trend = slope == null
         ? "趨勢資料不足"
         : `斜率 ${slope > 0 ? "+" : ""}${slope} kg/頭/天${cow.daily_drop_alert ? "（下滑）" : ""}`;
+      const residual = cow.yield_residual_kg == null
+        ? "個體 LMM 殘差：未對齊"
+        : `LMM 殘差 ${cow.yield_residual_kg > 0 ? "+" : ""}${cow.yield_residual_kg} kg/頭 ` +
+          `（${cow.residual_date}，z=${cow.yield_residual_z ?? "—"}）`;
       const riskClass = cow.riskLevel === "高風險"
         ? "risk-high"
         : cow.riskLevel === "中度留意"
           ? "risk-medium"
           : cow.riskLevel === "情境待核對" ? "risk-unknown" : "risk-low";
+      const evidence = cow.reasons?.length
+        ? cow.reasons.join("、")
+        : cow.daily_drop_alert ? "最新單日乳量斜率達下滑追查門檻"
+          : "依乳量趨勢與歷史關聯排序";
       return `<tr>
         <td>${escapeHtml(cow.cow_id)}</td>
-        <td>${escapeHtml(cow.date)} ｜ ${trend}</td>
+        <td>${escapeHtml(cow.date)} ｜ ${trend}<br><small>${escapeHtml(residual)}</small></td>
         <td>${sensitivity}</td>
         <td><span class="risk-pill ${riskClass}">${cow.riskLevel}</span>${cow.data_quality_flags?.length ? `<br><small>資料異常／缺漏待核查</small>` : ""}</td>
-        <td>${escapeHtml(cow.recommendation)}</td>
+        <td><strong>觸發：</strong>${escapeHtml(evidence)}<br><strong>建議：</strong>${escapeHtml(cow.recommendation)}</td>
       </tr>`;
     }).join("")
     : `<tr><td colspan="5">目前沒有符合此篩選條件的牛隻。</td></tr>`;
@@ -376,12 +450,11 @@ function renderTable() {
         <td>${r.valid_observations ?? "—"}/24 h / ${r.night_observations ?? "—"}/12 h</td>
         <td>${deviationText(r.milk_deviation_7d)}</td>
         <td>${deviationText(r.milk_deviation_cold_season)}</td>
-        <td title="${escapeHtml(r.dim_parity_status || "尚未提供 DIM/Parity")}">${r.dim_adjusted_deviation == null ? "未校正" : deviationText(r.dim_adjusted_deviation)}</td>
         <td>${badge}</td>
       </tr>`;
     })
     .join("")
-    : `<tr><td colspan="21">${currentRecords.length ? "沒有符合篩選條件的資料。" : "目前查詢區間沒有歷史明細。"}</td></tr>`;
+    : `<tr><td colspan="20">${currentRecords.length ? "沒有符合篩選條件的資料。" : "目前查詢區間沒有歷史明細。"}</td></tr>`;
 }
 
 function renderCore2(data, herdSize) {
@@ -436,6 +509,10 @@ function renderCore2(data, herdSize) {
 async function queryTrendHistory() {
   const button = document.querySelector("#page-core3 .history-controls button");
   const params = historyParamsFromControls("trend");
+  if (!params.cow_id) {
+    showError("歷史走勢請先選擇個體牛隻；全群平均乳量圖已移除。");
+    return;
+  }
   if (params.start_date > params.end_date) {
     showError("歷史走勢起始日不能晚於結束日。");
     return;
@@ -520,164 +597,546 @@ async function executeForecast() {
   const button = document.querySelector("#page-core3 .forecast-controls button");
   const refreshButton = document.getElementById("refresh-operations-button");
   const horizon = Number(document.getElementById("forecast-horizon").value);
-  const tempShift = Number(document.getElementById("forecast-temp-shift").value);
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 7) {
     showError("推估天數必須是 1 至 7 的整數。");
     return;
   }
-  if (!Number.isFinite(tempShift) || tempShift < -2 || tempShift > 5) {
-    showError("氣溫情境調整範圍為 -2°C 至 +5°C。");
-    return;
-  }
-  const params = {
-    horizon_days: horizon,
-    temp_shift_c: tempShift,
-    weather_basis: document.getElementById("forecast-weather-basis").value,
-  };
   button.disabled = true;
   refreshButton.disabled = true;
   clearError();
+  const requestId = ++forecastRequestId;
   try {
+    const params = { horizon_days: horizon };
     const data = await fetchJson(`/api/forecast?${paramsToQuery(params)}`);
+    if (requestId !== forecastRequestId) return;
     latestForecastData = data;
     latestForecastParams = params;
     renderFutureForecast(data);
     await loadOperations();
   } catch (error) {
-    showError(`未來乳量推估失敗：${error.message}`);
+    if (requestId === forecastRequestId) {
+      showError(`短期模型參考更新失敗：${error.message}`);
+    }
   } finally {
-    button.disabled = false;
-    refreshButton.disabled = false;
+    if (requestId === forecastRequestId) {
+      button.disabled = false;
+      refreshButton.disabled = false;
+    }
   }
 }
 
 function renderFutureForecast(data) {
-  const baseline = data.history_baseline || [];
   const forecasts = data.forecasts || [];
-  const weatherMeta = data.weather_forecast || {};
-  const dates = [
-    ...baseline.map((item) => item.date),
-    ...forecasts.map((item) => item.date),
-  ];
-  const baselineMilk = [
-    ...baseline.map((item) => item.milk_per_cow),
-    ...new Array(forecasts.length).fill(null),
-  ];
-  const lastBaseline = baseline.at(-1)?.milk_per_cow ?? null;
-  const predictionMilk = [
-    ...new Array(Math.max(0, baseline.length - 1)).fill(null),
-    ...(baseline.length ? [lastBaseline] : []),
-    ...forecasts.map((item) => item.pred_milk_per_cow),
-  ];
-  const byDate = Object.fromEntries(forecasts.map((item) => [item.date, item]));
+  const forecastContext = data.forecast_context || {};
+  document.getElementById("future-forecast-note").textContent =
+    `短期斜率模型運算已完成（${forecasts.length} 天），僅保留作內部趨勢參考，不顯示忽略個體差異的全群平均乳量圖表或卡片。` +
+    `乳量資料截至 ${forecastContext.milk_data_as_of || "—"}（${forecastContext.milk_data_age_days ?? "—"} 天前）。`;
+  updateExpertModelMetrics(data);
+}
 
-  if (!futureForecastChart) {
-    futureForecastChart = echarts.init(
-      document.getElementById("future-forecast-chart")
+function onSimulationSourceChange() {
+  const isSimulation = document.getElementById("simulation-source").value === "simulation";
+  document.getElementById("simulation-scenario-control").classList.toggle(
+    "hidden",
+    !isSimulation
+  );
+  loadSimulationForecast();
+}
+
+async function loadSimulationForecast() {
+  const button = document.getElementById("simulation-run-button");
+  const days = Number(document.getElementById("simulation-days").value);
+  const seed = Number(document.getElementById("simulation-seed").value);
+  const source = document.getElementById("simulation-source").value;
+  if (!Number.isInteger(days) || days < 1 || days > 7) {
+    showError("模擬推估天數必須是 1 至 7 的整數。");
+    return;
+  }
+  if (!Number.isInteger(seed) || seed < 0) {
+    showError("重現種子必須是 0 或以上的整數。");
+    return;
+  }
+  const params = { source, days, seed };
+  if (source === "simulation") {
+    params.scenario = document.getElementById("simulation-scenario").value;
+  }
+  const requestId = ++simulationRequestId;
+  button.disabled = true;
+  clearError();
+  document.getElementById("simulation-status").textContent = "正在載入預警測試資料…";
+  try {
+    const data = await fetchJson(`/api/simulation/forecast?${paramsToQuery(params)}`);
+    if (requestId !== simulationRequestId) return;
+    latestSimulationData = data;
+    expandedSimulationCowIds.clear();
+    renderSimulationForecast(data);
+  } catch (error) {
+    if (requestId !== simulationRequestId) return;
+    latestSimulationData = null;
+    document.getElementById("simulation-status").textContent =
+      `情境資料載入失敗：${error.message}`;
+    document.getElementById("simulation-assumption").textContent = "";
+    document.getElementById("simulation-alerts-tbody").innerHTML =
+      `<tr><td colspan="6">無法載入資料；請確認 API 與來源設定後重試。</td></tr>`;
+    simulationMilkChart?.clear();
+    simulationThiChart?.clear();
+    showError(`模擬預警資料載入失敗：${error.message}`);
+  } finally {
+    if (requestId === simulationRequestId) button.disabled = false;
+  }
+}
+
+function renderSimulationForecast(data) {
+  const records = data.records || [];
+  const labels = data.scenario_labels || {};
+  const isSimulated = data.is_simulated === true;
+  const thresholds = data.alert_thresholds || {};
+  const physiology = data.physiological_projection || {};
+  const forecastDates = [...new Set(records.map((record) => record.forecast_date))].sort();
+  document.getElementById("simulation-status").textContent = isSimulated
+    ? `模擬推估／情境測試｜真實乳量基準日 ${data.baseline_date}｜模擬推估 ${forecastDates[0] || "—"} 起，共 ${forecastDates.length} 天｜所有未來值為合成情境，並非已發生紀錄或即時預警。`
+    : `既有模型全群推估｜乳量基準日 ${data.baseline_date}｜推估 ${forecastDates[0] || "—"} 起，共 ${forecastDates.length} 天｜非即時觀測；沒有與個體乳量對齊的逐時 THI，因此個體熱負荷預警列為資料不足。`;
+  document.getElementById("simulation-assumption").textContent =
+    `${data.assumption || ""} 夜間散熱門檻 THI<${thresholds.night_recovery_thi_below ?? 68}；` +
+    `日間 THI≥${thresholds.basic_heat_thi ?? 72}／${thresholds.high_heat_thi ?? 78} ` +
+    `分別累積達 ${thresholds.basic_heat_hours ?? 6}／${thresholds.high_heat_hours ?? 6} 小時才觸發熱警戒；` +
+    `有效感測至少 ${thresholds.minimum_sensor_hours ?? 18} 小時、夜間有效感測至少 ` +
+    `${thresholds.minimum_night_sensor_hours ?? 4} 小時，且乳量基準日需對齊。`;
+  document.getElementById("simulation-physiology-note").textContent =
+    `${physiology.reason || "沒有可用的個體 LMM 生理基線。"} ` +
+    `可計算個體數：${physiology.available_cows ?? 0}。` +
+    "LMM 自然泌乳變化與合成情境額外變化分欄呈現；合成熱負荷不代表實測效果或因果。";
+  const historyByCow = data.history_baseline_by_cow || [];
+  const cowSelect = document.getElementById("simulation-chart-cow");
+  const selectedCow = cowSelect.value;
+  cowSelect.innerHTML = historyByCow.length
+    ? historyByCow.map((item) =>
+        `<option value="${escapeHtml(item.cow_id)}">牛號 ${escapeHtml(item.cow_id)}</option>`
+      ).join("")
+    : '<option value="">無可繪製的個體基準</option>';
+  cowSelect.value = historyByCow.some((item) => item.cow_id === selectedCow)
+    ? selectedCow
+    : historyByCow[0]?.cow_id || "";
+  renderSimulationMilkChart(data, labels);
+  renderSimulationThiChart(data, labels);
+  renderSimulationAlerts();
+}
+
+function onSimulationCowChange() {
+  if (latestSimulationData) {
+    renderSimulationMilkChart(
+      latestSimulationData,
+      latestSimulationData.scenario_labels || {}
     );
   }
-  futureForecastChart.setOption({
+}
+
+function renderSimulationMilkChart(data, labels) {
+  if (!data) return;
+  const records = data.records || [];
+  if (!simulationMilkChart) {
+    simulationMilkChart = echarts.init(
+      document.getElementById("simulation-milk-chart")
+    );
+  }
+  const cowId = document.getElementById("simulation-chart-cow").value;
+  const history = (data.history_baseline_by_cow || [])
+    .find((item) => item.cow_id === cowId)?.records || [];
+  if (!cowId || data.source === "model" || !history.length) {
+    simulationMilkChart.clear();
+    simulationMilkChart.setOption({
+      title: {
+        text: data.source === "model"
+          ? "全群模型不是個體生理基準，故不繪製群體平均乳量圖"
+          : "沒有可用的個體歷史乳量資料",
+        left: "center",
+        top: "middle",
+        textStyle: { color: "#5b6b64", fontSize: 14, fontWeight: "normal" },
+      },
+    });
+    return;
+  }
+  const groups = new Map();
+  records.filter((record) => String(record.cow_id) === cowId).forEach((record) => {
+    const key = record.scenario || "model";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(record);
+  });
+  const forecastDates = [...new Set(
+    records
+      .filter((record) => String(record.cow_id) === cowId)
+      .map((record) => record.forecast_date)
+  )].sort();
+  const baselineDate = data.baseline_date;
+  const firstForecastDate = forecastDates[0];
+  const hasUnobservedGap = baselineDate && firstForecastDate &&
+    (Date.parse(`${firstForecastDate}T00:00:00Z`) -
+      Date.parse(`${baselineDate}T00:00:00Z`)) / 86400000 > 1;
+  const gapLabel = hasUnobservedGap ? "未觀測資料區間" : null;
+  const dates = [
+    ...history.map((item) => item.date),
+    ...(gapLabel ? [gapLabel] : []),
+    ...forecastDates,
+  ];
+  const palette = ["#d97706", "#dc2626", "#2563eb", "#7c3aed"];
+  const series = [{
+    name: `牛號 ${cowId} 個體實測`,
+    type: "line",
+    data: [
+      ...history.map((item) => item.milk_kg),
+      ...(gapLabel ? [null] : []),
+      ...forecastDates.map(() => null),
+    ],
+    connectNulls: false,
+    itemStyle: { color: "#1b6b52" },
+    lineStyle: { width: 3, color: "#1b6b52" },
+    markLine: {
+      silent: true,
+      symbol: ["none", "none"],
+      label: { formatter: "實測基準日" },
+      lineStyle: { type: "dashed", color: "#64748b" },
+      data: data.baseline_date ? [{ xAxis: data.baseline_date }] : [],
+    },
+  }];
+  [...groups.entries()].forEach(([scenario, rows], index) => {
+    const label = scenario === "model"
+      ? "既有模型全群推估"
+      : labels[scenario] || scenario;
+    const daily = rows.sort((a, b) =>
+      a.forecast_date.localeCompare(b.forecast_date)
+    );
+    series.push({
+      name: `${label}｜牛號 ${cowId}`,
+      type: "line",
+      data: [
+        ...new Array(Math.max(0, history.length - 1)).fill(null),
+        history.at(-1)?.milk_kg ?? null,
+        ...(gapLabel ? [null] : []),
+        ...forecastDates.map((day) =>
+          daily.find((row) => row.forecast_date === day)?.predicted_milk_kg ?? null
+        ),
+      ],
+      connectNulls: false,
+      smooth: true,
+      lineStyle: { type: "dashed", width: 2, color: palette[index % palette.length] },
+      itemStyle: { color: palette[index % palette.length] },
+      markPoint: {
+        symbolSize: 44,
+        data: daily.filter((item) => item.warning_level !== "正常／觀察").map((item) => ({
+          name: item.warning_level,
+          coord: [item.forecast_date, item.predicted_milk_kg],
+          value: item.warning_level,
+          itemStyle: {
+            color: item.warning_level === "高風險預警" ? "#dc2626" : "#d97706",
+          },
+        })),
+      },
+    });
+  });
+  simulationMilkChart.setOption({
     tooltip: {
       trigger: "axis",
       formatter: (items) => {
         const day = items[0]?.axisValue || "";
-        const forecast = byDate[day];
-        if (!forecast) {
-          const record = baseline.find((item) => item.date === day);
-          return `${day}<br>實測乳量：${record?.milk_per_cow ?? "—"} kg/頭`;
+        if (day === gapLabel) {
+          return `${day}<br>${baselineDate} 至 ${firstForecastDate} 之間沒有新增實測資料`;
         }
+        const detail = records.find((row) =>
+          String(row.cow_id) === cowId && row.forecast_date === day
+        );
         return [
           day,
-          `預估乳量：${forecast.pred_milk_per_cow} kg/頭`,
-          `估計範圍：${forecast.milk_interval_low}–${forecast.milk_interval_high} kg/頭`,
-          `預估斜率：${forecast.pred_slope > 0 ? "+" : ""}${forecast.pred_slope} kg/頭/天`,
-          `減產風險：${forecast.risk_level}`,
-          forecast.weather
-            ? `牛舍估計 THI：${forecast.weather.estimated_barn_thi}`
+          ...items.map((item) =>
+            `${item.marker}${item.seriesName}：${item.value ?? "—"}`
+          ),
+          detail
+            ? `DIM 生理變化 ${detail.expected_natural_change_kg ?? "未估"} kg；` +
+              `${detail.scenario_component_label} ${detail.scenario_extra_change_kg ?? "—"} kg`
             : "",
         ].filter(Boolean).join("<br>");
       },
     },
-    legend: { data: ["最近 5 日實測", "預估乳量", "估計範圍上界", "估計範圍下界"] },
+    legend: { data: series.map((item) => item.name) },
+    grid: { left: 70, right: 35, bottom: 55 },
     dataZoom: [{ type: "inside" }, { type: "slider" }],
     xAxis: { type: "category", data: dates },
-    yAxis: { type: "value", name: "乳量 (kg/頭)", scale: true },
-    series: [
-      {
-        name: "最近 5 日實測",
-        type: "line",
-        data: baselineMilk,
-        connectNulls: false,
-        itemStyle: { color: "#1b6b52" },
-      },
-      {
-        name: "預估乳量",
-        type: "line",
-        data: predictionMilk,
-        connectNulls: false,
-        smooth: true,
-        lineStyle: { type: "dashed", width: 3 },
-        itemStyle: { color: "#d97706" },
-      },
-      {
-        name: "估計範圍上界",
-        type: "line",
-        data: [
-          ...new Array(baseline.length).fill(null),
-          ...forecasts.map((item) => item.milk_interval_high),
-        ],
-        connectNulls: false,
-        symbol: "none",
-        lineStyle: { type: "dotted", color: "#d97706" },
-      },
-      {
-        name: "估計範圍下界",
-        type: "line",
-        data: [
-          ...new Array(baseline.length).fill(null),
-          ...forecasts.map((item) => item.milk_interval_low),
-        ],
-        connectNulls: false,
-        symbol: "none",
-        lineStyle: { type: "dotted", color: "#d97706" },
-      },
-    ],
+    yAxis: { type: "value", name: "個體乳量 (kg)", scale: true },
+    series,
   }, { notMerge: true });
+}
 
-  document.getElementById("future-forecast-note").textContent =
-    `${weatherMeta.projection_note || ""} ${weatherMeta.weather_basis_note || ""} ` +
-    `乳量資料截至 ${weatherMeta.milk_data_as_of || "—"}（${weatherMeta.milk_data_age_days ?? "—"} 天前）。` +
-    `${data.prediction_interval_method || ""}`;
-  document.getElementById("future-forecast-summary").innerHTML = forecasts
-    .map((item) => {
-      const riskClass = item.risk_level === "高風險"
+function renderSimulationThiChart(data, labels) {
+  const records = data.records || [];
+  if (!simulationThiChart) {
+    simulationThiChart = echarts.init(
+      document.getElementById("simulation-thi-chart")
+    );
+  }
+  const firstDate = [...new Set(records.map((record) => record.forecast_date))].sort()[0];
+  const firstDay = records.filter((record) => record.forecast_date === firstDate);
+  const groups = new Map();
+  firstDay.forEach((record) => {
+    const key = record.scenario || "model";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(record);
+  });
+  const palette = ["#d97706", "#dc2626", "#2563eb", "#7c3aed"];
+  const series = [...groups.entries()].map(([scenario, rows], index) => {
+    const values = Array.from({ length: 24 }, (_, hour) => {
+      const observed = rows
+        .map((row) => row.thi_hourly?.[hour])
+        .filter((value) => value != null && Number.isFinite(Number(value)))
+        .map(Number);
+      return observed.length
+        ? observed.reduce((sum, value) => sum + value, 0) / observed.length
+        : null;
+    });
+    const label = scenario === "model"
+      ? "既有模型（無逐時 THI）"
+      : labels[scenario] || scenario;
+    const markers = [];
+    const high = values.findIndex((value) => value != null && value >= 78);
+    const moderate = values.findIndex((value) => value != null && value >= 72);
+    if (moderate >= 0) markers.push({ coord: [moderate, values[moderate]], name: "THI≥72 觸發" });
+    if (high >= 0) markers.push({ coord: [high, values[high]], name: "THI≥78 觸發" });
+    return {
+      name: label,
+      type: "line",
+      connectNulls: false,
+      data: values,
+      lineStyle: { type: "dashed", width: 2, color: palette[index % palette.length] },
+      itemStyle: { color: palette[index % palette.length] },
+      markPoint: { symbolSize: 48, data: markers },
+      ...(index === 0 ? {
+        markLine: {
+          silent: true,
+          symbol: ["none", "none"],
+          data: [
+            { yAxis: 68, name: "夜間散熱 68" },
+            { yAxis: 72, name: "基礎警戒 72" },
+            { yAxis: 78, name: "高熱警戒 78" },
+          ],
+          label: { formatter: (item) => item.name },
+          lineStyle: { type: "dashed", color: "#64748b" },
+        },
+      } : {}),
+    };
+  });
+  if (!series.length || !series.some((item) => item.data.some((value) => value != null))) {
+    simulationThiChart.clear();
+    document.getElementById("simulation-assumption").textContent +=
+      " 此資料來源沒有逐時 THI，熱負荷圖不會以日均值補造逐時曲線。";
+    return;
+  }
+  simulationThiChart.setOption({
+    tooltip: {
+      trigger: "axis",
+      formatter: (items) => [
+        `${firstDate} ${String(items[0]?.axisValue ?? "").padStart(2, "0")}:00`,
+        ...items.map((item) => `${item.marker}${item.seriesName}：${item.value ?? "缺測"}`),
+      ].join("<br>"),
+    },
+    legend: { data: series.map((item) => item.name) },
+    grid: { left: 65, right: 35, bottom: 42 },
+    xAxis: {
+      type: "category",
+      data: Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, "0")),
+      name: "時段",
+    },
+    yAxis: { type: "value", name: "THI", scale: true },
+    series,
+  }, { notMerge: true });
+}
+
+function renderSimulationAlerts() {
+  const data = latestSimulationData;
+  const tbody = document.getElementById("simulation-alerts-tbody");
+  const count = document.getElementById("simulation-alert-count");
+  if (!data) return;
+  const view = document.getElementById("simulation-alert-view").value;
+  const filter = document.getElementById("simulation-alert-filter").value;
+  const rank = {
+    "高風險預警": 3,
+    "中度提醒": 2,
+    "情境待核對／資料不足": 1,
+    "正常／觀察": 0,
+  };
+  const matchesFilter = (record) => {
+    if (filter === "abnormal") return record.warning_level !== "正常／觀察";
+    if (filter === "high") return record.warning_level === "高風險預警";
+    if (filter === "medium") return record.warning_level === "中度提醒";
+    if (filter === "insufficient") return record.warning_level === "情境待核對／資料不足";
+    if (filter === "normal") return record.warning_level === "正常／觀察";
+    return true;
+  };
+  const compareRecords = (a, b) =>
+    (rank[b.warning_level] ?? 0) - (rank[a.warning_level] ?? 0) ||
+    a.forecast_date.localeCompare(b.forecast_date) ||
+    String(a.scenario || "").localeCompare(String(b.scenario || ""));
+  const renderRecordRow = (record) => {
+    const label = record.scenario
+      ? data.scenario_labels?.[record.scenario] || record.scenario
+      : "既有模型全群";
+    const riskClass = record.warning_level === "高風險預警"
+      ? "risk-high"
+      : record.warning_level === "中度提醒"
+        ? "risk-medium"
+        : record.warning_level === "正常／觀察" ? "risk-low" : "risk-unknown";
+    const slope = record.predicted_slope_kg_per_day;
+    const thiSummary = `有效 ${record.valid_sensor_hours}/24h；THI≥72 ${record.thi72_hours}h；` +
+      `THI≥78 ${record.thi78_hours}h；夜間 THI<68 最長連續 ` +
+      `${record.night_thi_below68_max_consecutive_hours ?? "—"}h`;
+    const naturalChange = record.expected_natural_change_kg == null
+      ? "生理變化未估（DHI／DIM 不可用）"
+      : `LMM 自然泌乳變化 ${record.expected_natural_change_kg > 0 ? "+" : ""}${record.expected_natural_change_kg} kg`;
+    const scenarioChange = record.scenario_extra_change_kg == null
+      ? "情境額外變化未拆分"
+      : `${record.scenario_component_label}：${record.scenario_extra_change_kg > 0 ? "+" : ""}${record.scenario_extra_change_kg} kg`;
+    const reasons = (record.trigger_reasons || []).map(escapeHtml).join("；") || "—";
+    return `<tr>
+      <td>${escapeHtml(label)}</td>
+      <td>${escapeHtml(record.cow_id)}<br>${escapeHtml(record.forecast_date)}</td>
+      <td>${record.predicted_milk_kg ?? "—"} kg/頭<br>斜率 ${slope > 0 ? "+" : ""}${slope ?? "—"} kg/頭/天<br><small>${escapeHtml(naturalChange)}<br>${escapeHtml(scenarioChange)}</small></td>
+      <td>${thiSummary}</td>
+      <td><span class="risk-pill ${riskClass}">${escapeHtml(record.warning_level)}</span>${record.data_quality_flags?.length ? `<br><small>${record.data_quality_flags.map(escapeHtml).join("；")}</small>` : ""}</td>
+      <td><strong>觸發：</strong>${reasons}<br><strong>建議：</strong>${escapeHtml(record.recommended_actions)}</td>
+    </tr>`;
+  };
+
+  if (view === "daily") {
+    document.getElementById("simulation-alerts-thead").innerHTML =
+      "<tr><th>情境</th><th>牛號／推估日</th><th>預測乳量／斜率</th><th>THI 熱負荷</th><th>預警等級</th><th>觸發原因／現場建議</th></tr>";
+    document.getElementById("simulation-alert-view-note").textContent =
+      "逐筆顯示每頭牛每日、各模擬情境的原始預警結果；可用篩選器只看異常或待核對紀錄。";
+    const rows = [...(data.records || [])]
+      .filter(matchesFilter)
+      .sort(compareRecords);
+    const highCount = rows.filter((record) => record.warning_level === "高風險預警").length;
+    count.textContent = `顯示 ${rows.length} 筆｜高風險 ${highCount} 筆`;
+    tbody.innerHTML = rows.length
+      ? rows.map(renderRecordRow).join("")
+      : '<tr><td colspan="6">目前沒有符合此篩選條件的紀錄。</td></tr>';
+    return;
+  }
+
+  document.getElementById("simulation-alerts-thead").innerHTML =
+    "<tr><th>牛號</th><th>區間最高／代表性預警</th><th>狀況天數（情境分開，可重疊）</th><th>代表數值</th><th>現場檢查建議</th><th>逐日明細</th></tr>";
+  document.getElementById("simulation-alert-view-note").textContent =
+    "各情境天數分開計算，可跨情境重疊，不代表同一現實日同時發生；斜率下滑是追查線索，若資料不足，整體等級仍以資料不足為準。";
+  const cowGroups = new Map();
+  (data.records || []).forEach((record) => {
+    const cowId = String(record.cow_id);
+    if (!cowGroups.has(cowId)) cowGroups.set(cowId, []);
+    cowGroups.get(cowId).push(record);
+  });
+  const thresholds = data.alert_thresholds || {};
+  const dropThreshold = Number(thresholds.milk_slope_drop_kg_per_day ?? -0.5);
+  const summarizeDays = (records) => new Set(
+    records.map((record) => record.forecast_date)
+  ).size;
+  const summaries = [...cowGroups.entries()].map(([cowId, records]) => {
+    const representative = [...records].sort(compareRecords)[0];
+    const dailyValues = (key) => records
+      .map((record) => Number(record[key]))
+      .filter(Number.isFinite);
+    const milkValues = dailyValues("predicted_milk_kg");
+    const slopeValues = dailyValues("predicted_slope_kg_per_day");
+    const dates = {
+      highHeat: summarizeDays(records.filter((record) =>
+        record.scenario === "heat_stress" &&
+        record.warning_level === "高風險預警" &&
+        Number(record.thi78_hours) >= Number(thresholds.high_heat_hours ?? 6)
+      )),
+      milkDrop: summarizeDays(records.filter((record) =>
+        record.scenario === "milk_drop" &&
+        Number(record.predicted_slope_kg_per_day) <= dropThreshold
+      )),
+      insufficient: summarizeDays(records.filter((record) =>
+        record.warning_level === "情境待核對／資料不足"
+      )),
+      normal: summarizeDays(records.filter((record) =>
+        record.scenario === "normal" &&
+        record.warning_level === "正常／觀察"
+      )),
+      medium: summarizeDays(records.filter((record) =>
+        record.warning_level === "中度提醒"
+      )),
+    };
+    const recommendedActions = representative?.recommended_actions || "依例巡查並核對現場紀錄。";
+    return {
+      cowId,
+      records: records.sort(compareRecords),
+      representative,
+      dates,
+      lowestMilk: milkValues.length ? Math.min(...milkValues) : null,
+      highestMilk: milkValues.length ? Math.max(...milkValues) : null,
+      mostNegativeSlope: slopeValues.length ? Math.min(...slopeValues) : null,
+      recommendedActions,
+    };
+  }).filter((summary) => summary.records.some(matchesFilter))
+    .sort((a, b) =>
+      (rank[b.representative?.warning_level] ?? 0) -
+        (rank[a.representative?.warning_level] ?? 0) ||
+      a.cowId.localeCompare(b.cowId)
+    );
+
+  const highCowCount = summaries.filter((summary) =>
+    summary.records.some((record) => record.warning_level === "高風險預警")
+  ).length;
+  count.textContent = `顯示 ${summaries.length} 頭｜區間含高風險 ${highCowCount} 頭`;
+  tbody.innerHTML = summaries.length
+    ? summaries.map((summary, index) => {
+      const { cowId, records, representative, dates } = summary;
+      const expanded = expandedSimulationCowIds.has(cowId);
+      const riskClass = representative?.warning_level === "高風險預警"
         ? "risk-high"
-        : item.risk_level === "中度留意" ? "risk-medium" : "risk-low";
-      return `<article class="forecast-day-card">
-        <h4>${escapeHtml(item.date)}</h4>
-        <p>預估乳量：<strong>${item.pred_milk_per_cow} kg/頭</strong></p>
-        <p>斜率變化：${item.pred_slope > 0 ? "+" : ""}${item.pred_slope} kg/頭/天</p>
-        <p>推估範圍：${item.milk_interval_low}–${item.milk_interval_high} kg/頭</p>
-        <p>減產風險：<span class="risk-pill ${riskClass}">${escapeHtml(item.risk_level)}</span></p>
-        ${item.weather ? `<p>牛舍估計 THI：${item.weather.estimated_barn_thi}</p>` : ""}
-      </article>`;
-    })
-    .join("");
+        : representative?.warning_level === "中度提醒"
+          ? "risk-medium"
+          : representative?.warning_level === "正常／觀察" ? "risk-low" : "risk-unknown";
+      const milkRange = summary.lowestMilk == null
+        ? "乳量範圍 —"
+        : `乳量 ${summary.lowestMilk.toFixed(2)}–${summary.highestMilk.toFixed(2)} kg/頭`;
+      const slopeText = summary.mostNegativeSlope == null
+        ? "最顯著斜率 —"
+        : `最負斜率 ${summary.mostNegativeSlope > 0 ? "+" : ""}${summary.mostNegativeSlope.toFixed(3)} kg/頭/天`;
+      return `<tr class="simulation-cow-summary-row">
+        <td><strong>${escapeHtml(cowId)}</strong><br><small>${records.length} 筆情境／逐日紀錄</small></td>
+        <td><span class="risk-pill ${riskClass}">${escapeHtml(representative?.warning_level || "資料不足")}</span><br><small>代表：${escapeHtml(representative?.scenario ? data.scenario_labels?.[representative.scenario] || representative.scenario : "既有模型全群")}</small></td>
+        <td>高熱 ${dates.highHeat} 天；乳量下滑 ${dates.milkDrop} 天；資料不足 ${dates.insufficient} 天；正常 ${dates.normal} 天${dates.medium ? `；中度提醒 ${dates.medium} 天` : ""}</td>
+        <td>${slopeText}<br>${milkRange}</td>
+        <td>${escapeHtml(summary.recommendedActions)}</td>
+        <td><button type="button" class="secondary-btn simulation-detail-toggle" data-cow-key="${escapeHtml(cowId)}" aria-expanded="${expanded}" aria-controls="simulation-cow-detail-${index}" onclick="toggleSimulationCowDetails(this)">${expanded ? "收合" : "展開"}逐日明細</button></td>
+      </tr>
+      <tr id="simulation-cow-detail-${index}" class="simulation-cow-detail-row" ${expanded ? "" : "hidden"}>
+        <td colspan="6"><div class="simulation-cow-detail-wrap"><table>
+          <thead><tr><th>情境</th><th>推估日</th><th>預測乳量／斜率</th><th>THI 熱負荷</th><th>預警等級／資料品質</th><th>觸發原因／現場建議</th></tr></thead>
+          <tbody>${records.map(renderRecordRow).join("")}</tbody>
+        </table></div></td>
+      </tr>`;
+    }).join("")
+    : '<tr><td colspan="6">目前沒有符合此篩選條件的牛隻。</td></tr>';
+}
 
-  const futureWeather = (weatherMeta.daily_forecast || [])
-    .filter((item) => item.date > (weatherMeta.as_of_date || ""));
-  renderWeatherForecast(futureWeather, weatherMeta);
-  updateExpertModelMetrics(data);
+function toggleSimulationCowDetails(button) {
+  const cowId = button.dataset.cowKey;
+  if (expandedSimulationCowIds.has(cowId)) expandedSimulationCowIds.delete(cowId);
+  else expandedSimulationCowIds.add(cowId);
+  renderSimulationAlerts();
 }
 
 function updateExpertModelMetrics(data) {
   document.getElementById("model-metrics").textContent =
     `使用模型：${data.model_name} ｜ 有效訓練樣本數：${data.training_samples} 天 ｜ ` +
-    `測試集 MAE：${data.test_mae ?? "—"} kg/頭 ｜ ` +
+    `測試集 MAE：${data.test_mae ?? "—"} kg/頭/天 ｜ ` +
+    `零變化基準 MAE：${data.zero_change_baseline_mae ?? "—"} kg/頭/天 ｜ ` +
     `升降方向預測準確率：${data.direction_accuracy_pct != null ? `${data.direction_accuracy_pct}%` : "—"}`;
   document.getElementById("feature-weights-grid").innerHTML =
     (data.feature_importance || [])
-      .map((item) => `<div class="kpi-item"><div class="kpi-label">${escapeHtml(item.feature)}</div><div class="kpi-val">${item.weight >= 0 ? "+" : ""}${item.weight}</div></div>`)
+      .map((item) => {
+        const excluded = data.regression_diagnostics?.excluded_features || [];
+        const notIndependentlyEstimated = excluded.includes(item.feature.replace(/ \(.*\)$/, ""));
+        return `<div class="kpi-item"><div class="kpi-label">${escapeHtml(item.feature)}</div><div class="kpi-val">${item.weight >= 0 ? "+" : ""}${item.weight}</div>${notIndependentlyEstimated ? '<small class="muted-text">常數／共線，權重不可單獨解讀</small>' : ""}</div>`;
+      })
       .join("");
   renderForecastCoefficientModel(data.regression_diagnostics);
 }
@@ -770,89 +1229,6 @@ function renderForecastCoefficientModel(diagnostics) {
       },
     ],
   }, true);
-}
-
-function renderWeatherForecast(rows, weatherMeta) {
-  const note = document.getElementById("weather-forecast-note");
-  if (!weatherForecastChart) {
-    weatherForecastChart = echarts.init(
-      document.getElementById("weather-forecast-chart")
-    );
-  }
-  if (!rows.length) {
-    weatherForecastChart.clear();
-    note.textContent =
-      `目前沒有可用的未來日期預報。來源：${weatherMeta.forecast_source || "CWA"}；` +
-      `${weatherMeta.forecast_warning || "請確認 CWA_API_KEY 或快取狀態。"}`;
-    return;
-  }
-
-  const risks = Object.fromEntries(
-    rows.map((item) => [item.date, item.heat_risk_level])
-  );
-  const coverageHours = Object.fromEntries(
-    rows.map((item) => [item.date, item.coverage_hours])
-  );
-  weatherForecastChart.setOption({
-    tooltip: {
-      trigger: "axis",
-      formatter: (items) => {
-        const values = items.map((item) =>
-          `${item.marker}${item.seriesName}：${item.value ?? "—"}`
-        );
-        values.push(`牛舍 THI 情境：${risks[items[0]?.axisValue] || "—"}`);
-        values.push(`當日預報涵蓋：${coverageHours[items[0]?.axisValue] ?? "—"} / 24 小時`);
-        return [items[0]?.axisValue || "", ...values].join("<br>");
-      },
-    },
-    legend: { data: ["外站預報溫度 (°C)", "外站預報相對濕度 (%)", "估計牛舍 THI"] },
-    grid: { left: 58, right: 80, bottom: 45 },
-    dataZoom: [{ type: "inside" }, { type: "slider" }],
-    xAxis: { type: "category", data: rows.map((item) => item.date) },
-    yAxis: [
-      { type: "value", name: "溫度 (°C)", scale: true },
-      { type: "value", name: "THI", scale: true },
-      { type: "value", name: "濕度 (%)", min: 0, max: 100, offset: 55 },
-    ],
-    series: [
-      {
-        name: "外站預報溫度 (°C)",
-        type: "line",
-        smooth: true,
-        data: rows.map((item) => item.temperature_c),
-        itemStyle: { color: "#2563eb" },
-      },
-      {
-        name: "外站預報相對濕度 (%)",
-        type: "line",
-        yAxisIndex: 2,
-        smooth: true,
-        data: rows.map((item) => item.relative_humidity_pct),
-        itemStyle: { color: "#0891b2" },
-      },
-      {
-        name: "估計牛舍 THI",
-        type: "line",
-        yAxisIndex: 1,
-        smooth: true,
-        data: rows.map((item) => item.estimated_barn_thi),
-        itemStyle: { color: "#dc2626" },
-        markLine: {
-          silent: true,
-          symbol: ["none", "none"],
-          label: { show: false },
-          data: [{ yAxis: 72 }, { yAxis: 78 }],
-          lineStyle: { type: "dashed", color: "#9f1239" },
-        },
-      },
-    ],
-  });
-  note.textContent =
-    `CWA 來源 ${weatherMeta.forecast_source || "—"}，官方區間 ${weatherMeta.forecast_date_range?.start || "—"} ～ ${weatherMeta.forecast_date_range?.end || "—"}，` +
-    `目前提供 ${weatherMeta.available_future_days ?? rows.length} 個未來日期；` +
-    `估計舍內外 THI 差為 ${weatherMeta.barn_thi_delta_assumption ?? "—"}。` +
-    (rows.length < 7 ? "官方可用未來日期不足 7 天，未對缺少日補值。 " : "") +
-    (weatherMeta.forecast_stale ? ` 預報快取已過期。${weatherMeta.forecast_warning || ""}` : "");
 }
 
 function renderSingleDateInspect() {
@@ -1014,13 +1390,311 @@ window.addEventListener("resize", () => {
 
 async function loadModelMetrics() {
   try {
-    const data = await fetchJson("/api/forecast?horizon_days=1&weather_basis=latest");
+    const data = await fetchJson("/api/forecast?horizon_days=1");
     updateExpertModelMetrics(data);
   } catch (error) {
     document.getElementById("model-metrics").textContent =
       `模型驗證指標載入失敗：${error.message}`;
   }
 }
+
+async function loadYieldResiduals() {
+  const note = document.getElementById("yield-residual-model-note");
+  note.textContent = "正在載入 DHI 對齊與 LMM 乳量殘差分析…";
+  try {
+    yieldResidualData = await fetchJson("/api/yield-residuals");
+    renderYieldResiduals();
+  } catch (error) {
+    note.textContent = `LMM 乳量殘差載入失敗：${error.message}`;
+    showError(`DHI／LMM 分析載入失敗：${error.message}`);
+  }
+}
+
+function renderYieldResiduals() {
+  if (!yieldResidualData) return;
+  const data = yieldResidualData;
+  const note = document.getElementById("yield-residual-model-note");
+  const kpis = document.getElementById("yield-residual-kpis");
+  const associations = document.getElementById("yield-residual-associations");
+  const records = data.records || [];
+  const select = document.getElementById("yield-residual-cow-select");
+  if (!data.available) {
+    note.textContent = data.reason || "LMM 無法估計；請檢查 DHI 與舒適期資料。";
+    kpis.innerHTML = "";
+    associations.innerHTML = "";
+    document.getElementById("yield-residual-association-summary").textContent = "";
+    document.getElementById("yield-residual-association-grid").innerHTML = "";
+    yieldResidualAssociationCharts.forEach((chart) => chart.dispose());
+    yieldResidualAssociationCharts = [];
+    if (yieldResidualChart) yieldResidualChart.clear();
+    if (yieldResidualSensitivityChart) yieldResidualSensitivityChart.clear();
+    return;
+  }
+
+  const previousCow = select.value;
+  const cowIds = [...new Set(records.map((row) => row.cow_id).filter(Boolean))]
+    .sort((a, b) => String(a).localeCompare(String(b)));
+  select.innerHTML = [
+    '<option value="">選擇個體牛隻</option>',
+    ...cowIds.map((cowId) =>
+      `<option value="${escapeHtml(cowId)}">牛號 ${escapeHtml(cowId)}</option>`
+    ),
+  ].join("");
+  select.value = cowIds.includes(previousCow) ? previousCow : cowIds[0] || "";
+  const selectedCow = select.value;
+
+  const overall = data.overall_residuals || {};
+  const high = data.high_heat_residuals?.daily_mean_thi_gt_78 || {};
+  const aligned = data.alignment_counts?.aligned || 0;
+  const kpiItems = [
+    ["舒適期訓練", `${data.training_samples} 筆／${data.training_cows} 頭`],
+    ["可計算殘差", `${data.prediction_samples} 筆`],
+    ["DHI 對齊個體日", `${aligned} 筆`],
+    ["整體平均殘差", overall.mean == null ? "—" : `${overall.mean} kg/頭/天`],
+    ["平均 THI>78 殘差", high.mean == null ? "無高熱樣本" : `${high.mean} kg/頭/天（n=${high.n}）`],
+  ];
+  kpis.innerHTML = kpiItems.map(([label, value]) =>
+    `<div class="kpi-item"><div class="kpi-label">${escapeHtml(label)}</div><div class="kpi-val">${escapeHtml(value)}</div></div>`
+  ).join("");
+
+  const fixedEffects = (data.fixed_effects || [])
+    .map((item) => `${item.term}=${item.estimate}`)
+    .join("；");
+  note.textContent =
+    `${data.model}｜舒適期 ${data.comfort_threshold}｜訓練 n=${data.training_samples}，牛隻 ${data.training_cows} 頭｜` +
+    `隨機截距變異=${data.random_intercept_variance}，殘差變異=${data.residual_variance}。固定效果：${fixedEffects}。` +
+    ` ${data.dim_alignment_note}`;
+
+  const exposureDefinitions = {
+    thi_mean: ["每日平均 THI", "日內有效牛舍逐時 THI 平均，反映整體日熱負荷。"],
+    thi_max: ["每日最高 THI", "當日有效逐時 THI 的最高值；對單一尖峰敏感。"],
+    thi72_hours: ["THI≥72 時數", "當日逐時 THI 達 72 的有效時數。"],
+    thi72_longest_hours: ["THI≥72 最長連續時數", "當日逐時 THI≥72 的最長連續區段。"],
+    thi72_pct: ["THI≥72 時數比例", "THI≥72 時數占當日有效感測時數比例。"],
+    thi72_excess_unit_hours: ["THI≥72 超額累積", "逐時加總 max(THI−72, 0)，單位 THI-unit-hours。"],
+    thi78_hours: ["THI≥78 時數", "當日逐時 THI 達 78 的有效時數。"],
+    thi78_longest_hours: ["THI≥78 最長連續時數", "當日逐時 THI≥78 的最長連續區段。"],
+    thi78_pct: ["THI≥78 時數比例", "THI≥78 時數占當日有效感測時數比例。"],
+    thi78_excess_unit_hours: ["THI≥78 超額累積", "逐時加總 max(THI−78, 0)，單位 THI-unit-hours。"],
+    night_thi72_hours: ["夜間 THI≥72 時數", "18:00–翌日 06:00 夜間逐時 THI 達 72 的有效時數。"],
+    night_thi72_longest_hours: ["夜間 THI≥72 最長連續時數", "夜間逐時 THI≥72 的最長連續區段。"],
+    night_thi72_excess_unit_hours: ["夜間 THI≥72 超額累積", "夜間逐時加總 max(THI−72, 0)，單位 THI-unit-hours。"],
+    night_thi72_pct: ["夜間 THI≥72 時數比例", "THI≥72 時數占該夜有效感測時數比例。"],
+    night_thi78_hours: ["夜間 THI≥78 時數", "18:00–翌日 06:00 夜間逐時 THI 達 78 的有效時數。"],
+    night_thi78_longest_hours: ["夜間 THI≥78 最長連續時數", "夜間逐時 THI≥78 的最長連續區段。"],
+    night_thi78_excess_unit_hours: ["夜間 THI≥78 超額累積", "夜間逐時加總 max(THI−78, 0)，單位 THI-unit-hours。"],
+    night_thi78_pct: ["夜間 THI≥78 時數比例", "THI≥78 時數占該夜有效感測時數比例。"],
+    night_thi_below68_longest_hours: ["夜間 THI<68 最長連續時數", "18:00–翌日 06:00 連續 THI<68 最長時數，作為散熱恢復描述指標。"],
+  };
+  const strongest = data.strongest_association;
+  const strongestNegative = data.strongest_negative_heat_association;
+  const strongestText = strongest
+    ? `最大 |r|：${exposureDefinitions[strongest.exposure]?.[0] || strongest.exposure} ` +
+      `L${strongest.lag_days}，r=${strongest.correlation}（n=${strongest.n_days} 日期）。`
+    : "目前沒有足夠日期估計可排序的 THI 關聯。";
+  const negativeText = strongestNegative
+    ? `最負向熱負荷關聯：${exposureDefinitions[strongestNegative.exposure]?.[0] || strongestNegative.exposure} ` +
+      `L${strongestNegative.lag_days}，r=${strongestNegative.correlation}（n=${strongestNegative.n_days} 日期）。`
+    : "目前沒有可估計的負向熱負荷關聯。";
+  document.getElementById("yield-residual-association-summary").textContent =
+    `${strongestText} ${negativeText} 這些是日期平均殘差的探索性相關，不代表影響或因果；` +
+    `共比較 ${(data.associations || []).length} 個指標／滯後組合，未作多重比較校正，各指標有效日期數不同。`;
+  associations.innerHTML = `
+    <table>
+      <thead><tr><th>THI 指標</th><th>滯後日數</th><th>有效日期 n</th><th>Pearson r</th><th>斜率（kg／單位）</th></tr></thead>
+      <tbody>${(data.associations || []).map((item) => `
+        <tr>
+          <td>${escapeHtml(exposureDefinitions[item.exposure]?.[0] || item.exposure)}</td>
+          <td>L${item.lag_days}</td><td>${item.n_days}</td>
+          <td>${item.correlation ?? "—"}</td>
+          <td>${item.slope_kg_per_exposure_unit ?? "—"}</td>
+        </tr>`).join("")}</tbody>
+    </table>`;
+  renderYieldResidualAssociationCharts(
+    data.associations || [],
+    exposureDefinitions
+  );
+  renderIndividualHeatSensitivity(data);
+
+  let plotted = records.filter((row) =>
+    String(row.cow_id) === selectedCow
+  );
+  plotted = plotted.filter((row) => row.date).sort((a, b) =>
+    a.date.localeCompare(b.date)
+  );
+  if (!yieldResidualChart) {
+    yieldResidualChart = echarts.init(
+      document.getElementById("yield-residual-chart")
+    );
+  }
+  yieldResidualChart.setOption({
+    tooltip: { trigger: "axis" },
+    legend: { data: ["實際乳量", "期望乳量", "乳量殘差"] },
+    dataZoom: [{ type: "inside" }, { type: "slider" }],
+    xAxis: { type: "category", data: plotted.map((row) => row.date) },
+    yAxis: [
+      { type: "value", name: "乳量 (kg/頭)" },
+      { type: "value", name: "殘差 (kg/頭)", scale: true },
+    ],
+    series: [
+      {
+        name: "實際乳量",
+        type: "line",
+        connectNulls: false,
+        showSymbol: false,
+        data: plotted.map((row) => row.daily_milk),
+      },
+      {
+        name: "期望乳量",
+        type: "line",
+        connectNulls: false,
+        showSymbol: false,
+        data: plotted.map((row) => row.expected_yield),
+        lineStyle: { type: "dashed" },
+      },
+      {
+        name: "乳量殘差",
+        type: "line",
+        yAxisIndex: 1,
+        connectNulls: false,
+        showSymbol: false,
+        data: plotted.map((row) => row.yield_residual),
+        markLine: {
+          silent: true,
+          symbol: ["none", "none"],
+          data: [{ yAxis: 0 }],
+        },
+      },
+    ],
+  }, { notMerge: true });
+}
+
+function renderYieldResidualAssociationCharts(associations, definitions) {
+  const grid = document.getElementById("yield-residual-association-grid");
+  yieldResidualAssociationCharts.forEach((chart) => chart.dispose());
+  yieldResidualAssociationCharts = [];
+  const byExposure = new Map();
+  (associations || []).forEach((item) => {
+    if (!byExposure.has(item.exposure)) byExposure.set(item.exposure, []);
+    byExposure.get(item.exposure).push(item);
+  });
+  const metrics = Object.keys(definitions).filter((metric) =>
+    byExposure.has(metric)
+  );
+  grid.innerHTML = metrics.map((metric) => `
+    <article class="residual-association-card">
+      <h4>${escapeHtml(definitions[metric][0])}</h4>
+      <p class="muted-text">${escapeHtml(definitions[metric][1])}</p>
+      <div id="residual-association-${metric}" class="residual-association-chart"></div>
+    </article>
+  `).join("");
+  metrics.forEach((metric) => {
+    const rows = [...byExposure.get(metric)].sort(
+      (a, b) => a.lag_days - b.lag_days
+    );
+    const chart = echarts.init(
+      document.getElementById(`residual-association-${metric}`)
+    );
+    chart.setOption({
+      tooltip: {
+        trigger: "axis",
+        formatter: (items) => {
+          const item = rows[items[0]?.dataIndex];
+          return item
+            ? `${escapeHtml(definitions[metric][0])} × L${item.lag_days}` +
+              `<br/>Pearson r=${item.correlation ?? "—"}` +
+              `<br/>斜率=${item.slope_kg_per_exposure_unit ?? "—"} kg／單位` +
+              `<br/>有效日期 n=${item.n_days}`
+            : "";
+        },
+      },
+      grid: { left: 56, right: 20, top: 18, bottom: 44 },
+      xAxis: {
+        type: "category",
+        data: rows.map((item) => `L${item.lag_days}`),
+      },
+      yAxis: {
+        type: "value",
+        name: "Pearson r",
+        min: -1,
+        max: 1,
+      },
+      series: [{
+        name: "Pearson r",
+        type: "line",
+        data: rows.map((item) => item.correlation),
+        connectNulls: false,
+        showSymbol: true,
+        symbolSize: 7,
+        lineStyle: { color: "#356548", width: 2 },
+        itemStyle: { color: "#356548" },
+        markLine: {
+          silent: true,
+          symbol: ["none", "none"],
+          lineStyle: { type: "dashed", color: "#64748b" },
+          data: [{ yAxis: 0 }],
+        },
+      }],
+    });
+    yieldResidualAssociationCharts.push(chart);
+  });
+}
+
+function renderIndividualHeatSensitivity(data) {
+  const note = document.getElementById("individual-heat-sensitivity-note");
+  const association = data.strongest_negative_heat_association;
+  const rows = [...(data.individual_heat_sensitivities || [])]
+    .filter((row) => row.correlation != null && row.n_days >= 15)
+    .sort((a, b) => a.correlation - b.correlation)
+    .slice(0, 20);
+  if (!yieldResidualSensitivityChart) {
+    yieldResidualSensitivityChart = echarts.init(
+      document.getElementById("individual-heat-sensitivity-chart")
+    );
+  }
+  if (!association || !rows.length) {
+    note.textContent =
+      "沒有足夠的個體日與負向熱負荷關聯可作探索性排序；不以原始斜率替代 LMM 殘差。";
+    yieldResidualSensitivityChart.clear();
+    return;
+  }
+  note.textContent =
+    `每頭牛以個體殘差對 ${association.exposure} L${association.lag_days} 計算描述性 Pearson r；` +
+    `顯示最多 20 頭且每頭至少 15 個配對日期（排序不代表因果或診斷）。`;
+  yieldResidualSensitivityChart.setOption({
+    tooltip: {
+      trigger: "axis",
+      formatter: (items) => {
+        const row = rows[items[0]?.dataIndex];
+        return row
+          ? `牛號 ${escapeHtml(row.cow_id)}<br/>r=${row.correlation}` +
+            `<br/>β=${row.slope_kg_per_exposure_unit} kg／單位` +
+            `<br/>配對日期 n=${row.n_days}`
+          : "";
+      },
+    },
+    grid: { left: 72, right: 24, top: 16, bottom: 40 },
+    xAxis: { type: "value", name: "Pearson r", min: -1, max: 1 },
+    yAxis: {
+      type: "category",
+      inverse: true,
+      data: rows.map((row) => `牛號 ${row.cow_id}`),
+    },
+    series: [{
+      type: "bar",
+      data: rows.map((row) => row.correlation),
+      itemStyle: {
+        color: (params) => params.value < 0 ? "#b45309" : "#356548",
+      },
+      markLine: {
+        silent: true,
+        symbol: ["none", "none"],
+        data: [{ xAxis: 0 }],
+      },
+    }],
+  }, { notMerge: true });
+}
+
 async function loadResearchGallery() {
   try {
     const res = await fetch("/api/research-gallery");
@@ -1071,9 +1745,7 @@ async function loadResearchGallery() {
 
 async function loadExpertAnalytics() {
   const targets = [
-    ["/api/lag-response", "lag"],
     ["/api/microclimate-comparison", "microclimate"],
-    ["/api/weather", "weather"],
     ["/api/cow-audit/11025", "audit"],
     ["/api/session-analysis", "sessions"],
   ];
@@ -1089,91 +1761,12 @@ async function loadExpertAnalytics() {
     }
   }));
   const data = Object.fromEntries(results);
-  lagResponseData = data.lag;
-  renderLagHeatmap();
-  renderMicroclimateComparison(data.microclimate, data.weather);
+  renderMicroclimateComparison(data.microclimate);
   renderCowAudit(data.audit);
   renderSessionAnalysis(data.sessions);
 }
 
-function renderLagHeatmap() {
-  const container = document.getElementById("lag-heatmap");
-  if (!container || !lagResponseData || lagResponseData.error) return;
-  if (!lagHeatmapChart) lagHeatmapChart = echarts.init(container);
-  const outcome = "milk_deviation_7d";
-  const labels = {
-    thi72_hours: "THI≥72 時數",
-    thi72_excess_unit_hours: "THI≥72 超額累積",
-    thi78_hours: "THI≥78 時數",
-    thi78_excess_unit_hours: "THI≥78 超額累積",
-    night_thi_below68_longest_hours: "夜間 THI<68 降溫",
-  };
-  const rows = lagResponseData.results.filter((item) => item.outcome === outcome);
-  const exposureNames = lagResponseData.exposures;
-  const heatCells = rows
-    .filter((item) => item.correlation != null)
-    .map((item) => [item.lag, exposureNames.indexOf(item.exposure), item.correlation]);
-  lagHeatmapChart.setOption({
-    tooltip: {
-      position: "top",
-      formatter: (params) => {
-        const [lag, exposureIndex] = params.data;
-        const item = rows.find((row) =>
-          row.lag === lag && row.exposure === exposureNames[exposureIndex]
-        );
-        if (!item) return "樣本不足或此指標沒有可用資料";
-        const ci = item.slope_ci95
-          ? `${item.slope_ci95[0]} ～ ${item.slope_ci95[1]}`
-          : "—";
-        const p = item.p_value == null ? "—" : Number(item.p_value).toExponential(2);
-        return `${labels[item.exposure]} × L${item.lag}<br/>r=${item.correlation}<br/>斜率 95% CI=${ci}<br/>R²=${item.r_squared ?? "—"}；p=${p}；n=${item.n}`;
-      },
-    },
-    grid: { left: 155, right: 24, top: 24, bottom: 60 },
-    xAxis: { type: "category", data: lagResponseData.lags.map((lag) => `L${lag}`) },
-    yAxis: { type: "category", data: exposureNames.map((name) => labels[name]) },
-    visualMap: {
-      min: -1,
-      max: 1,
-      calculable: true,
-      orient: "horizontal",
-      left: "center",
-      bottom: 0,
-      inRange: { color: ["#b91c1c", "#fffefa", "#15803d"] },
-    },
-    series: [{
-      type: "heatmap",
-      data: heatCells,
-      label: {
-        show: true,
-        formatter: (params) => {
-          const [lag, exposureIndex] = params.data;
-          const item = rows.find((row) =>
-            row.lag === lag && row.exposure === exposureNames[exposureIndex]
-          );
-          return item?.slope == null ? "—" : Number(item.slope).toPrecision(2);
-        },
-      },
-      emphasis: { itemStyle: { shadowBlur: 10, shadowColor: "rgba(0,0,0,0.3)" } },
-    }],
-  }, true);
-
-  const available = rows.filter((item) => item.correlation != null);
-  if (!available.length) {
-    document.getElementById("lag-model-summary").textContent =
-      outcome === "dim_adjusted_deviation"
-        ? "DIM/Parity 尚未提供，無法產生校正偏差的關聯；其餘偏差指標仍可分析。"
-        : "目前樣本不足（每格至少 8 組有效日）或指標沒有變異。";
-    return;
-  }
-  const best = [...available].sort(
-    (a, b) => Math.abs(b.correlation) - Math.abs(a.correlation)
-  )[0];
-  document.getElementById("lag-model-summary").textContent =
-    `|r| 最大為 ${labels[best.exposure]} × L${best.lag}：r=${best.correlation}、斜率 95% CI ${best.slope_ci95.join(" ～ ")}、R²=${best.r_squared}、p=${Number(best.p_value).toExponential(2)}、n=${best.n}。此為探索性關聯，未控制季節與個體重複量測。`;
-}
-
-function renderMicroclimateComparison(data, weather) {
+function renderMicroclimateComparison(data) {
   const note = document.getElementById("station-delta-note");
   const delta = data?.historical_delta || {};
   const metrics = [
@@ -1211,16 +1804,6 @@ function renderMicroclimateComparison(data, weather) {
     }, true);
   }
 
-  const observation = weather?.observation?.data;
-  const forecast = weather?.forecast || {};
-  const currentText = observation
-    ? `C0AC7 ${observation.station_name || ""} 最新觀測 ${observation.observed_at || ""}：${observation.temperature_c ?? "—"}°C、RH ${observation.relative_humidity_pct ?? "—"}%。`
-    : (weather?.observation?.warning || "目前無可用 CWA 即時觀測。");
-  const forecastText = Array.isArray(forecast.data)
-    ? ` 預報來源 ${forecast.source || "—"}，可用 ${forecast.data.length} 日。`
-    : ` 預報不可用：${forecast.warning || "無資料"}`;
-  document.getElementById("station-weather-status").textContent =
-    `${currentText}${forecastText} ${data?.station_diurnal_note || ""}`;
 }
 
 function renderCowAudit(data) {
@@ -1246,7 +1829,10 @@ function renderSessionAnalysis(data) {
     Object.values(sessionModelCharts).forEach((chart) => chart?.clear());
     return;
   }
-  note.textContent = `${data.time_basis} PM 使用同日熱負荷、AM 使用前一晚熱負荷；本結果為日期層級平均關聯，不作因果解讀。資料結構：${data.structure}。`;
+  note.textContent =
+    `${data.time_basis} PM 配同日熱負荷，AM 配前一晚熱負荷。` +
+    `${data.aggregation_note || ""} ${data.limitation_note || ""} ` +
+    `資料結構：${data.structure}。`;
   target.innerHTML = (data.associations || []).map((item) => {
     const ci = item.slope_ci95
       ? `${item.slope_ci95[0]} ～ ${item.slope_ci95[1]}`

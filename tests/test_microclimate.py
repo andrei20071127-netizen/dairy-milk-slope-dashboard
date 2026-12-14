@@ -64,7 +64,7 @@ class ExposureMetricsTests(unittest.TestCase):
 
 
 class MilkFeatureTests(unittest.TestCase):
-  def test_missing_dim_parity_is_explicit_and_prior_week_is_excluded(self):
+  def test_missing_dim_parity_does_not_create_placeholder_and_prior_week_is_excluded(self):
     panel = pd.DataFrame({
         "牛号": ["11025"] * 5,
         "date": pd.date_range("2026-01-01", periods=5),
@@ -73,10 +73,8 @@ class MilkFeatureTests(unittest.TestCase):
     result = add_milk_deviation_features(panel)
     self.assertEqual(result.loc[4, "milk_7d_prior_mean"], 21.5)
     self.assertEqual(result.loc[4, "milk_deviation_7d"], 2.5)
-    self.assertTrue(result["dim_adjusted_deviation"].isna().all())
-    self.assertTrue(
-        result["dim_parity_status"].str.contains("未提供").all()
-    )
+    self.assertNotIn("dim_adjusted_deviation", result.columns)
+    self.assertNotIn("dim_parity_status", result.columns)
 
   def test_regression_statistics_use_student_t_confidence_interval(self):
     self.assertAlmostEqual(_student_t_critical_975(10), 2.228139, places=5)

@@ -128,7 +128,7 @@ body {
 }
 .history-disclosure .table-toolbar { padding: 12px 12px 0; }
 .history-table-scroll {
-  max-height: 440px;
+  max-height: 420px;
   overflow: auto;
   position: relative;
   overscroll-behavior: contain;
@@ -210,6 +210,24 @@ body {
 .core1-summary { margin-bottom: 14px; }
 .value-controls { margin-top: 12px; }
 .forecast-card { border-top: 4px solid #477a60; }
+.simulation-card { border-top: 4px solid #b96d22; }
+.simulation-alerts-scroll {
+  max-height: 420px;
+}
+.simulation-alerts-scroll > table { min-width: 1240px; }
+.simulation-alerts-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #edf4ef;
+}
+.simulation-alerts-scroll td { vertical-align: top; }
+.simulation-cow-summary-row td { background: #fffefa; }
+.simulation-cow-detail-row > td { padding: 0; background: #f8fbf9; }
+.simulation-cow-detail-wrap { overflow-x: auto; padding: 10px; }
+.simulation-cow-detail-wrap table { min-width: 1080px; }
+.simulation-cow-detail-wrap th { position: static; }
+.simulation-detail-toggle { white-space: nowrap; }
 .section-disclosure summary .muted-text { font-weight: 400; }
 .primary-btn:hover { background: #284f39; }
 .primary-btn:disabled { opacity: 0.65; cursor: wait; }
@@ -355,6 +373,27 @@ td small { color: var(--muted); }
 .operations-card .section-header p { margin: 0; }
 .operations-card table { min-width: 860px; }
 .operations-card td { vertical-align: top; }
+.operations-table-scroll,
+.simulation-alerts-scroll,
+.yield-residual-table-scroll,
+.cow-audit-table-scroll {
+  max-height: 420px;
+  overflow: auto;
+  position: relative;
+  overscroll-behavior: contain;
+}
+.operations-table-scroll th,
+.simulation-alerts-scroll th,
+.yield-residual-table-scroll th,
+.cow-audit-table-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #edf4ef;
+}
+.operations-table-scroll table { min-width: 1040px; }
+.yield-residual-table-scroll table,
+.cow-audit-table-scroll table { min-width: 780px; }
 .operations-card .data-gap-note { margin: 14px 0; }
 .environment-status {
   padding: 14px 16px;
@@ -404,6 +443,27 @@ td small { color: var(--muted); }
 
 .chart-box-md { width: 100%; height: 320px; }
 .chart-box-lg { width: 100%; height: 420px; }
+.residual-association-scroll {
+  max-height: 760px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 6px;
+}
+.residual-association-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 12px;
+}
+.residual-association-card {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f8fbf9;
+}
+.residual-association-card h4 { margin: 0 0 6px; color: var(--primary); }
+.residual-association-card p { margin: 0; min-height: 42px; }
+.residual-association-chart { height: 235px; width: 100%; }
 
 .date-inspect-header {
   display: flex;

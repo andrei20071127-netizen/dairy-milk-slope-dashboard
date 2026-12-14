@@ -23,6 +23,10 @@ class OperationsTests(unittest.TestCase):
     with (
         patch("backend.main.load_datasets", return_value=(pd.DataFrame(), panel, {})),
         patch(
+            "backend.main.analyze_current_yield_residuals",
+            return_value={"available": False, "records": []},
+        ),
+        patch(
             "backend.main.load_night_heat_observations",
             return_value=pd.DataFrame(),
         ),
@@ -34,6 +38,8 @@ class OperationsTests(unittest.TestCase):
     )
     self.assertTrue(cow["daily_drop_alert"])
     self.assertTrue(cow["data_quality_flags"])
+    self.assertIsNone(cow["yield_residual_kg"])
+    self.assertIsNone(cow["heat_residual_correlation"])
     self.assertEqual(cow["date"], "2026-10-31")
 
 

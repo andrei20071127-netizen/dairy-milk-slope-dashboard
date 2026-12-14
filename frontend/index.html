@@ -14,7 +14,7 @@
       <div class="hero-content">
         <span class="badge-pill">智慧酪農微氣候與乳量分析專題</span>
         <h1>🐄 牛舍微氣候、乳量動態與價值預警平台</h1>
-        <p>先看牛舍微氣候與乳量趨勢，再對照未來推估風險，安排預防性巡視。</p>
+        <p>以個體泌乳基準與乳量殘差理解變化；外站氣象只作舍內外微氣候對照。</p>
       </div>
     </div>
   </header>
@@ -49,6 +49,7 @@
           </div>
         </div>
         <p id="micro-summary" class="plain-text"></p>
+        <p id="station-weather-status" class="data-gap-note"></p>
         <div class="kpi-grid" id="micro-kpis"></div>
 
         <div class="page-controls history-controls" aria-label="歷史明細查詢條件">
@@ -108,7 +109,6 @@
                 <th>有效感測（日/夜）</th>
                 <th>前 7 日偏差</th>
                 <th>冷季基準偏差</th>
-                <th>DIM/Parity 校正</th>
                 <th>狀態判讀</th>
               </tr>
             </thead>
@@ -116,6 +116,43 @@
           </table>
           </div>
         </details>
+      </div>
+      <div class="card">
+        <h2>能力前後對照與資料／模型邊界</h2>
+        <div class="glossary-grid">
+          <article class="glossary-card">
+            <div class="glossary-term">之前能用｜基礎分析與預警流程</div>
+            <div class="glossary-desc">分析年度 2025-11-01～2026-10-31：37 頭牛、去重後 8,824 筆個體日、8,750 筆有效乳量；可做基礎趨勢、防呆查詢、舍內外微氣候對照、既有閾值判讀與模擬預警串接。</div>
+          </article>
+          <article class="glossary-card">
+            <div class="glossary-term">之前不能用／受限｜個體校正與即時判斷</div>
+            <div class="glossary-desc">分析基準不含 2026-11 起的最新完整牛舍內部逐時溫濕度與乳量串接；缺胎次、DIM 與泌乳期資訊，早期多為群體平均；亦缺乾乳、停乳、移群與健康紀錄。舊近 7 日斜率含當日資料，存在資料洩漏；以 CWA 日均推估 THI 超額時數可能低估熱負荷。</div>
+          </article>
+          <article class="glossary-card">
+            <div class="glossary-term">此次補齊｜DHI 個體對齊與 LMM 殘差</div>
+            <div class="glossary-desc">新增 DHI 胎次／DIM 對齊、THI&lt;68 舒適期隨機截距 LMM 期望乳量與殘差，並修正近 7 日特徵只用前一日以前資料。DIM 僅在同一胎次已有 DHI 採樣日範圍內推算，無法確認時留空。</div>
+          </article>
+        </div>
+        <p class="data-gap-note">CWA 外站僅作微氣候對照，不直接作為牛舍熱負荷或乳量預測標準；模擬／基準資料截至 2026-10-31。乳量殘差綜合反映熱負荷、應激及未納入因素，不代表單一因果。Wood 曲線殘差屬後續進階規劃。</p>
+      </div>
+      <div class="card">
+        <h2>🌡️ 熱負荷與預警閾值標準</h2>
+        <p class="muted-text">以下是平台用來整理熱負荷與巡視線索的判讀門檻；實際處置仍請搭配牛舍狀況與牧場紀錄。</p>
+        <div class="glossary-grid">
+          <article class="glossary-card">
+            <div class="glossary-term">夜間散熱恢復｜THI &lt; 68</div>
+            <div class="glossary-desc">代表牛舍夜間具備較佳的降溫與散熱條件。若夜間持續高於 68，牛隻白天累積的熱負荷較難在夜間排出。</div>
+          </article>
+          <article class="glossary-card">
+            <div class="glossary-term">基礎熱緊迫警戒｜THI ≥ 72</div>
+            <div class="glossary-desc">牛隻開始進入輕度至中度熱緊迫區間，需留意採食量下降與滯後減產風險；可對照 Lag 熱負荷分析中的累積時數與超額指標。</div>
+          </article>
+          <article class="glossary-card">
+            <div class="glossary-term">高熱緊迫警戒｜THI ≥ 78</div>
+            <div class="glossary-desc">進入明顯熱緊迫風險區，建議優先檢查通風、噴霧降溫設備、飲水供給及個別牛隻狀態。</div>
+          </article>
+        </div>
+        <p class="data-gap-note"><strong>乳量下滑預警與資料品質：</strong>模擬預警依牛舍逐時熱負荷、乳量斜率與資料完整性提供追查線索，不是原因診斷；外站資料不觸發牛舍熱警戒。現有資料沒有乾乳、停乳、移群與健康紀錄，且部分牛隻原始紀錄缺漏；判斷原因時請核對牧場現場紀錄。</p>
       </div>
     </section>
 
@@ -154,7 +191,7 @@
         <div class="page-controls history-controls" aria-label="歷史走勢條件">
           <label>檢視對象
             <select id="trend-cow-select">
-              <option value="ALL">全群每日平均</option>
+            <option value="">選擇個體牛隻</option>
             </select>
           </label>
           <label>起始日
@@ -182,31 +219,21 @@
       </div>
 
       <div class="card forecast-card">
-        <div class="tldr-banner"><strong>未來推估</strong> 預測以最新乳量紀錄為基準，不與上方歷史圖拼接；CWA 資料只在日期對齊時納入，區間為模型估計範圍而非保證。</div>
-        <h2>未來乳量走向與天氣風險推估</h2>
+        <div class="tldr-banner"><strong>短期模型參考</strong> 保留已修正資料洩漏的全群斜率模型作內部趨勢基線；不顯示全群平均乳量預測，個體解讀請以 DHI／LMM 期望乳量與殘差為主。</div>
+        <h2>短期斜率模型參考與個體巡視清單</h2>
         <div class="page-controls forecast-controls" aria-label="未來預測條件">
           <label>推估天數
             <input type="number" id="forecast-horizon" value="7" min="1" max="7" step="1" onchange="executeForecast()" />
           </label>
-          <label>氣溫情境調整 (°C)
-            <input type="number" id="forecast-temp-shift" value="0" min="-2" max="5" step="0.5" onchange="executeForecast()" />
-          </label>
-          <label>資料基準
-            <select id="forecast-weather-basis" onchange="executeForecast()">
-              <option value="latest">最新實測基準</option>
-              <option value="cwa">結合 CWA 天氣預報</option>
-            </select>
-          </label>
-          <button class="primary-btn" onclick="executeForecast()">執行未來推估</button>
+          <button class="primary-btn" onclick="executeForecast()">更新模型參考／巡視清單</button>
         </div>
-        <p id="future-forecast-note" class="data-gap-note">設定推估條件後點擊「執行未來推估」。</p>
-        <div id="future-forecast-chart" class="chart-box-lg"></div>
-        <div id="future-forecast-summary" class="forecast-summary-grid"></div>
+        <p class="data-gap-note">此區僅為全群歷史斜率模型的短期情境參考，不使用 CWA 外站資料，不代表個體泌乳曲線或已發生乳量。個體 DIM／胎次基準、LMM 殘差及資料限制見專家模式；目前資料基準截至 2026-10-31，沒有 2026-11 以後最新牛舍與乳量串接。</p>
+        <p id="future-forecast-note" class="data-gap-note">設定推估天數後更新內部模型參考與個體巡視清單；不顯示全群平均預測圖。</p>
         <section class="operations-card" aria-labelledby="operations-title">
           <div class="section-header">
             <div>
               <h3 id="operations-title">🐄 未來風險／敏感度優先巡視清單</h3>
-              <p class="muted-text">依目前推估天數、氣溫情境及可對齊的外站預報，結合個體歷史夜間熱敏感度與乳量趨勢排序；僅供未來預防性巡視參考。</p>
+              <p class="muted-text">優先整合最近個體 LMM 殘差、殘差熱負荷關聯、短期乳量趨勢與資料品質；基準缺漏時不作生理或熱因果判定。</p>
             </div>
             <button id="refresh-operations-button" class="secondary-btn" onclick="executeForecast()">更新現場清單</button>
           </div>
@@ -216,29 +243,98 @@
               <select id="operations-filter" onchange="renderOperations()">
                 <option value="all">全部提醒</option>
                 <option value="high">高風險優先</option>
-                <option value="sensitive">夜間熱敏感</option>
+                <option value="medium">中度提醒</option>
+                <option value="sensitive">個體殘差 THI 關聯</option>
                 <option value="drop">乳量趨勢下滑</option>
                 <option value="data-quality">資料異常／缺漏待核查</option>
               </select>
             </label>
             <span id="operations-count" class="muted-text"></span>
           </div>
-          <div class="table-wrap-full">
+          <div class="table-wrap-full operations-table-scroll">
             <table>
               <thead>
-                <tr><th>牛號</th><th>最新紀錄日與趨勢</th><th>夜間熱敏感度</th><th>未來風險／提醒等級</th><th>建議優先檢查</th></tr>
+                <tr><th>牛號</th><th>資料日期／個體斜率與 LMM 殘差</th><th>殘差 THI 關聯指標／滯後</th><th>優先核對等級</th><th>觸發線索／建議現場核查</th></tr>
               </thead>
               <tbody id="operations-tbody">
                 <tr><td colspan="5">執行未來推估後載入預防性巡視名單。</td></tr>
               </tbody>
             </table>
           </div>
-          <p class="operations-footnote">夜間熱敏感度為歷史描述性關聯（至少 15 筆有效紀錄），不是因果或個體診斷。THI 使用每日預報代理值，非逐時夜間預報。若外站預報日期與乳量推估日期未對齊，名單會明確標示未套用外站熱負荷；個別乳量異常只在該牛列標示待核查，不會將整份清單判為無效。</p>
+          <p id="operations-footnote" class="operations-footnote">個體殘差／THI 關聯是探索性排序線索，不是因果或診斷；缺 DHI／DIM、乾乳、疾病、飼料、移群與最新資料時，列為待核對。外站預報不替代牛舍逐時實測，也不作乳量預測輸入。</p>
         </section>
-        <h3>🌦️ CWA 一週預報：外站天氣與估計牛舍熱負荷</h3>
-        <p class="muted-text">每日預報按實際涵蓋時數加權，舍內 THI 為歷史舍內外 ΔTHI 情境推估，不是實測。點圖可查看逐日預測涵蓋時數。</p>
-        <div id="weather-forecast-chart" class="chart-box-md"></div>
-        <p id="weather-forecast-note" class="data-gap-note"></p>
+      </div>
+
+      <div class="card simulation-card">
+        <div class="tldr-banner"><strong>獨立模擬專區</strong> 模擬資料只用來驗證資料串接、熱負荷門檻與預警畫面；不會改寫上方既有模型預測或巡視清單。</div>
+        <h2>🧪 未來乳量預警串接情境測試</h2>
+        <div class="page-controls forecast-controls" aria-label="模擬資料來源與情境">
+          <label>資料來源
+            <select id="simulation-source" onchange="onSimulationSourceChange()">
+              <option value="simulation">模擬測試資料</option>
+              <option value="model">既有模型全群推估</option>
+              <option value="barn_feed" disabled>牛舍內部自動串接（尚未開放）</option>
+            </select>
+          </label>
+          <label id="simulation-scenario-control">情境
+            <select id="simulation-scenario" onchange="loadSimulationForecast()">
+              <option value="all">全部情境比較</option>
+              <option value="normal">正常波動</option>
+              <option value="heat_stress">熱緊迫超標</option>
+              <option value="milk_drop">明顯乳量下滑</option>
+              <option value="data_gap">資料缺漏／日期未對齊</option>
+            </select>
+          </label>
+          <label>推估天數
+            <input type="number" id="simulation-days" value="7" min="1" max="7" step="1" onchange="loadSimulationForecast()" />
+          </label>
+          <label>重現種子
+            <input type="number" id="simulation-seed" value="42" min="0" step="1" onchange="loadSimulationForecast()" />
+          </label>
+          <button id="simulation-run-button" class="primary-btn" onclick="loadSimulationForecast()">載入測試資料</button>
+        </div>
+        <p id="simulation-status" class="data-gap-note">尚未載入情境資料。</p>
+        <p id="simulation-assumption" class="muted-text"></p>
+        <p id="simulation-physiology-note" class="data-gap-note"></p>
+        <h3>個體實測乳量與未來情境乳量</h3>
+        <label class="inline-picker">圖表牛號
+          <select id="simulation-chart-cow" onchange="onSimulationCowChange()">
+            <option value="">選擇牛號</option>
+          </select>
+        </label>
+        <div id="simulation-milk-chart" class="chart-box-lg"></div>
+        <h3>首個推估日逐時 THI 與觸發門檻</h3>
+        <p class="muted-text">實線門檻：夜間散熱 THI&lt;68、基礎警戒 THI≥72、高熱警戒 THI≥78；環境線為所選情境合成值。</p>
+        <div id="simulation-thi-chart" class="chart-box-md"></div>
+        <h3>預警分級與現場核對清單</h3>
+        <div class="action-toolbar">
+          <label>檢視方式
+            <select id="simulation-alert-view" onchange="renderSimulationAlerts()">
+              <option value="by-cow" selected>依牛號彙整</option>
+              <option value="daily">逐日明細</option>
+            </select>
+          </label>
+          <label>清單篩選
+            <select id="simulation-alert-filter" onchange="renderSimulationAlerts()">
+              <option value="all">全部提醒</option>
+              <option value="abnormal">僅異常／待核對</option>
+              <option value="high">高風險預警</option>
+              <option value="medium">中度提醒</option>
+              <option value="insufficient">情境待核對／資料不足</option>
+              <option value="normal">正常／觀察</option>
+            </select>
+          </label>
+          <span id="simulation-alert-count" class="muted-text"></span>
+        </div>
+        <p id="simulation-alert-view-note" class="muted-text">依牛號整合推估區間內的多日與多情境狀況；不同模擬情境的天數分開計算，可能重疊，不代表同一現實日同時發生。</p>
+        <div class="table-wrap-full simulation-alerts-scroll">
+          <table>
+            <thead id="simulation-alerts-thead"></thead>
+            <tbody id="simulation-alerts-tbody">
+              <tr><td colspan="6">載入模擬或既有模型資料後顯示；牛舍內部資料來源尚未開放。</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 
@@ -248,44 +344,91 @@
         <div class="tldr-banner"><strong>一句話重點</strong> 研究圖表用來找值得追查的模式；相關不等於因果，請同時看定義、資料筆數和缺值。</div>
         <h2>🔬 預測模型架構、驗證指標與特徵權重</h2>
         <p id="model-metrics" class="plain-text"></p>
-        <p class="muted-text">MAE（平均絕對誤差）是測試資料中預測與實際乳量斜率平均相差多少公斤；數值越小通常代表預測較接近，但仍須留意樣本期間與季節。</p>
+        <div class="glossary-grid">
+          <article class="glossary-card">
+            <div class="glossary-term">MAE｜平均絕對誤差</div>
+            <div class="glossary-desc">測試資料中，預測斜率與實際斜率平均差多少；越小表示預測值通常越接近實際值。</div>
+          </article>
+          <article class="glossary-card">
+            <div class="glossary-term">方向準確率</div>
+            <div class="glossary-desc">測試資料中，預測乳量斜率上升或下降方向正確的比例；反映方向，不代表跌幅大小也同樣準確。</div>
+          </article>
+          <article class="glossary-card">
+            <div class="glossary-term">R²｜模型解釋度</div>
+            <div class="glossary-desc">表示模型能解釋資料變動的程度；不是預測正確率，也不代表模型已掌握所有影響因素。</div>
+          </article>
+        </div>
         <div id="feature-weights-grid" class="kpi-grid"></div>
+        <h3>特徵與係數圖怎麼看</h3>
+        <div class="glossary-grid">
+          <article class="glossary-card">
+            <div class="glossary-term">目前上線模型邊界</div>
+            <div class="glossary-desc">目前保留防洩漏後的全群短期斜率模型；特徵為前 1／2 日斜率、前 7 日平均斜率與熱季指標，不含外站天氣。它不是個體生理校正模型，表現僅略優於零變化基準。</div>
+          </article>
+          <article class="glossary-card">
+            <div class="glossary-term">後續個體化因素架構</div>
+            <div class="glossary-desc">建議以胎次、DIM／泌乳曲線或 LMM 期望乳量定義生理基準，再用預測日前的乳量殘差滯後與牛舍逐時 THI 滯後特徵預測額外變化；避免納入外站 THI、常數與共線差值。</div>
+          </article>
+          <article class="glossary-card">
+            <div class="glossary-term">資料洩漏與研究限制</div>
+            <div class="glossary-desc">所有短期動態特徵只用目標日前資料。尚缺 2026-11 後牛舍／乳量、乾乳、疾病、飼料與移群紀錄；目前不以現有資料重訓個體化主模型。</div>
+          </article>
+          <article class="glossary-card">
+            <div class="glossary-term">係數 95% CI 橫線</div>
+            <div class="glossary-desc">表示係數估計的不確定範圍；若橫線未跨過 β=0 虛線，代表在此模型估計下方向較穩定，跨過則方向仍不明確。</div>
+          </article>
+        </div>
         <h3>多變量斜率預測模型：迴歸係數與 95% CI</h3>
         <p id="forecast-coefficient-summary" class="muted-text"></p>
         <div id="forecast-coefficient-chart" class="chart-box-lg"></div>
         <div id="forecast-coefficient-table" class="table-wrap-full"></div>
         <p class="muted-text">圖中橫線為係數 95% CI，虛線為 β=0；表格附各係數 p-value 與模型 R²。時間序列自相關可能使傳統 OLS 推論偏樂觀，需配合測試集 MAE 判讀。</p>
+        <p class="data-gap-note">測試集 MAE=0.5553 kg/頭/天，零變化基準 MAE=0.5696，方向準確率 59.1%，R²=0.14626；只比零變化略好，不宜視為可靠個體預測。CWA 外站資料不作乳量預測輸入。</p>
       </div>
 
       <div class="card">
-        <h2>📖 核心指標名詞與判讀說明</h2>
-        <div id="indicator-glossary" class="glossary-grid"></div>
+        <h2>個體 DHI 對齊與 LMM 期望乳量／殘差</h2>
+        <p id="yield-residual-model-note" class="data-gap-note">載入 DHI 個體資料與舒適期模型結果中…</p>
+        <div id="yield-residual-kpis" class="kpi-grid"></div>
+        <h3>個體乳量殘差與期望乳量曲線</h3>
+        <label class="inline-picker">檢視牛隻
+          <select id="yield-residual-cow-select" onchange="renderYieldResiduals()">
+            <option value="">選擇個體牛隻</option>
+          </select>
+        </label>
+        <div id="yield-residual-chart" class="chart-box-lg"></div>
+        <h3>個體殘差對主要負向 THI 關聯的探索性排序</h3>
+        <p id="individual-heat-sensitivity-note" class="muted-text"></p>
+        <div id="individual-heat-sensitivity-chart" class="chart-box-md"></div>
+        <h3>各牛舍 THI 指標與 L0–L7 乳量殘差關聯</h3>
+        <p id="yield-residual-association-summary" class="data-gap-note"></p>
+        <div id="yield-residual-association-charts" class="residual-association-scroll">
+          <div id="yield-residual-association-grid" class="residual-association-grid"></div>
+        </div>
+        <details class="section-disclosure">
+          <summary>查看各指標 × L0–L7 數值表</summary>
+          <div id="yield-residual-associations" class="table-wrap-full yield-residual-table-scroll"></div>
+        </details>
+        <p class="data-gap-note">每日殘差先以個別牛隻 LMM 基準（DHI 胎次、DIM、DIM²、牛號隨機截距）計算，再按日期取平均，避免同日共用 THI 被重複當成獨立氣象日。Lk 配對日期 t−k 的牛舍 THI 與日期 t 的殘差；相關不等於因果。結果仍可能受乾乳、疾病、飼料、移群、個體差異與缺漏紀錄影響。</p>
       </div>
 
       <div class="card">
-        <h2>🌡️ Lag-response 熱負荷關聯（L0–L7）</h2>
-        <p class="muted-text">Lk 表示日期 t−k 的熱負荷與日期 t 的前 7 日乳量偏差之關聯。色彩表示 Pearson r、格內顯示迴歸斜率 β；工具提示含斜率 95% CI、R²、p-value 與 n。相關不代表因果。</p>
-        <div id="lag-heatmap" class="chart-box-lg"></div>
-        <div id="lag-model-summary" class="muted-text"></div>
-      </div>
-
-      <div class="card">
-        <h2>🏠 CWA C0AC7 氣象站與牛舍差異</h2>
+        <h2>🏠 CWA C0AC7 外站與牛舍微氣候對照</h2>
         <p id="station-delta-note" class="muted-text"></p>
         <div id="station-delta-kpis" class="kpi-grid"></div>
         <div id="barn-diurnal-chart" class="chart-box-md"></div>
-        <p id="station-weather-status" class="data-gap-note"></p>
       </div>
 
       <div class="card">
         <h2>🔎 牛號 11025 原始值極端值核查</h2>
         <p class="muted-text">只列出候選異常供人工判讀；漏擠、感測器異常與健康事件是可能原因，不作自動清洗或診斷。</p>
-        <div id="cow-audit-report" class="table-wrap-full"></div>
+        <div id="cow-audit-report" class="table-wrap-full cow-audit-table-scroll"></div>
       </div>
 
       <div class="card">
         <h2>🕔 AM/PM 雙時段乳量結構</h2>
         <p id="session-analysis-note" class="muted-text"></p>
+        <p class="data-gap-note">規則：原始擠乳時間 &lt;12:00 歸 AM，≥12:00 歸 PM；同一牛隻、同日、同時段多筆先取平均，再將各牛平均取日期層級平均。PM 配同日牛舍熱負荷，AM 配前一晚（前一日 18:00–翌日 06:00）熱負荷。這是日期層級描述性關聯，不是個體因果效果；個體泌乳階段與重複量測差異仍可能影響結果。</p>
         <div id="session-associations" class="kpi-grid"></div>
         <div class="model-plot-grid">
           <article class="model-plot-card">
@@ -299,7 +442,6 @@
             <div id="session-AM-chart" class="chart-box-md"></div>
           </article>
         </div>
-        <p id="dim-parity-model-note" class="data-gap-note">DIM／Parity 欄位尚未提供，無法繪製含泌乳天數與胎次校正的個體模型圖；不以未校正模型冒充校正結果。</p>
       </div>
 
       <div class="card">
