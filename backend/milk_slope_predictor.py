@@ -107,9 +107,7 @@ def _regression_diagnostics(
   }
 
 
-def _build_feature_frame(
-    df: pd.DataFrame, thi_diff: float = 0.68
-) -> pd.DataFrame:
+def _build_feature_frame(df: pd.DataFrame) -> pd.DataFrame:
   """將每日全群資料轉為滯後特徵表。"""
   work = df.sort_values("date").copy()
   work["date"] = pd.to_datetime(work["date"]).dt.normalize()
@@ -118,33 +116,25 @@ def _build_feature_frame(
 
   work["lag1_slope"] = work["slope"].shift(1)
   work["lag2_slope"] = work["slope"].shift(2)
-  work["roll7_slope"] = work["slope"].rolling(7, min_periods=1).mean()
+  work["roll7_slope"] = work["slope"].shift(1).rolling(7, min_periods=1).mean()
   work["is_hot_season"] = (
       work["date"].dt.month.isin([6, 7, 8, 9]).astype(float)
   )
-  work["thi_diff"] = float(thi_diff)
   return work
 
 
 def fit_and_forecast_slope(
     herd_df: pd.DataFrame,
-    summary_data: dict[str, Any],
     horizon_days: int = 3,
-    temp_shift_c: float = 0.0,
     herd_size: int = 40,
     effective_price_per_kg: float = 34.0,
-    forecast_slope_adjustments: list[float] | None = None,
 ) -> dict[str, Any]:
   """訓練線性迴歸預測每日乳量斜率，回傳歷史評估指標、特徵權重與未來 N 天預測。"""
   horizon_days = max(1, min(int(horizon_days), 7))
-  micro = summary_data.get("microclimate_comparison") or {}
-  delta = micro.get("delta") or {}
-  base_thi_diff = float(delta.get("thi_diff", 0.68))
-
   valid = herd_df[herd_df.get("herd_day_gap", 1) == 1].dropna(
       subset=["date", "mean_slope_per_day", "herd_mean_milk"]
   )
-  feat_df = _build_feature_frame(valid, thi_diff=base_thi_diff)
+  feat_df = _build_feature_frame(valid)
   train_data = feat_df.dropna(
       subset=["slope", "lag1_slope", "lag2_slope", "roll7_slope"]
   ).reset_index(drop=True)
@@ -154,18 +144,16 @@ def fit_and_forecast_slope(
       "lag2_slope",
       "roll7_slope",
       "is_hot_season",
-      "thi_diff",
   ]
   feature_names_zh = [
       "前 1 日乳量斜率 (Lag 1)",
       "前 2 日乳量斜率 (Lag 2)",
       "近 7 日平均斜率",
       "熱季指標 (6–9月)",
-      "舍內外 THI 落差",
   ]
 
   # 預設保底權重（資料筆數過少時使用）
-  weights = np.array([-0.25, -0.10, 0.15, -0.20, -0.05], dtype=float)
+  weights = np.array([-0.25, -0.10, 0.15, -0.20], dtype=float)
   intercept = 0.0
   model_diagnostics: dict[str, Any] = {
       "available": False,
@@ -173,6 +161,7 @@ def fit_and_forecast_slope(
       "coefficients": [],
   }
   mae = None
+  zero_change_baseline_mae = None
   direction_acc = None
   interval_scale = None
   interval_method = ""
@@ -194,6 +183,7 @@ def fit_and_forecast_slope(
       pred_te = X_te @ theta
       errors = y_te - pred_te
       mae = round(float(np.mean(np.abs(errors))), 4)
+      zero_change_baseline_mae = round(float(np.mean(np.abs(y_te))), 4)
       interval_scale = float(np.sqrt(np.mean(np.square(errors))))
       interval_method = "時間序列測試集殘差 RMSE"
       direction_acc = round(
@@ -240,15 +230,8 @@ def fit_and_forecast_slope(
     target_date = last_date + timedelta(days=step)
     is_hot = 1.0 if target_date.month in (6, 7, 8, 9) else 0.0
     roll7 = float(np.mean(hist_slopes[-7:])) if hist_slopes else 0.0
-    adj_thi_diff = base_thi_diff + temp_shift_c * 0.15
-
-    x_vec = np.array([lag1, lag2, roll7, is_hot, adj_thi_diff], dtype=float)
-    weather_adjustment = (
-        float(forecast_slope_adjustments[step - 1])
-        if forecast_slope_adjustments and step <= len(forecast_slope_adjustments)
-        else 0.0
-    )
-    pred_slope = float(intercept + np.dot(weights, x_vec) + weather_adjustment)
+    x_vec = np.array([lag1, lag2, roll7, is_hot], dtype=float)
+    pred_slope = float(intercept + np.dot(weights, x_vec))
     pred_slope = round(float(np.clip(pred_slope, -5.0, 5.0)), 3)
 
     current_milk = round(max(0.0, current_milk + pred_slope), 2)
@@ -266,7 +249,6 @@ def fit_and_forecast_slope(
     forecasts.append({
         "date": target_date.strftime("%Y-%m-%d"),
         "pred_slope": pred_slope,
-        "weather_slope_adjustment": round(weather_adjustment, 3),
         "pred_milk_per_cow": current_milk,
         "milk_interval_low": round(max(0.0, current_milk - interval_radius), 2),
         "milk_interval_high": round(current_milk + interval_radius, 2),
@@ -288,6 +270,7 @@ def fit_and_forecast_slope(
       "model_name": "Lag 迴歸時間序列預測器（線性最小平方法）",
       "training_samples": int(len(train_data)),
       "test_mae": mae,
+      "zero_change_baseline_mae": zero_change_baseline_mae,
       "direction_accuracy_pct": direction_acc,
       "prediction_interval_method": (
           f"±1.96 × {interval_method} × √推估日數；假設誤差獨立，屬近似範圍，"

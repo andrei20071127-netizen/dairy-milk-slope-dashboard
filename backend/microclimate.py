@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import logging
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -13,7 +12,6 @@ ANALYSIS_START = pd.Timestamp("2025-11-01")
 ANALYSIS_END = pd.Timestamp("2026-10-31 23:59:59")
 NIGHT_START_HOUR = 18
 NIGHT_END_HOUR = 6
-LOGGER = logging.getLogger(__name__)
 _BARN_CACHE_LOCK = Lock()
 _BARN_OBSERVATION_CACHE: dict[str, pd.DataFrame] = {}
 
@@ -304,63 +302,6 @@ def add_milk_deviation_features(panel: pd.DataFrame) -> pd.DataFrame:
   work["milk_deviation_cold_season"] = (
       work["daily_milk"] - work["cold_season_baseline"]
   ).round(3)
-  work["dim_adjusted_deviation"] = np.nan
-  work["dim_parity_status"] = "未校正：資料尚未提供 DIM/Parity"
-
-  dim_column = next(
-      (column for column in ("DIM", "dim", "泌乳天數") if column in work.columns),
-      None,
-  )
-  parity_column = next(
-      (column for column in ("Parity", "parity", "胎次") if column in work.columns),
-      None,
-  )
-  if dim_column or parity_column:
-    work["dim_parity_status"] = (
-        "未校正：DIM 與 Parity 需同時提供"
-    )
-  if dim_column and parity_column:
-    work[dim_column] = pd.to_numeric(work[dim_column], errors="coerce")
-    work[parity_column] = work[parity_column].astype("string")
-    valid = work.dropna(subset=["daily_milk", dim_column, parity_column])
-    work["dim_parity_status"] = (
-        "未校正：DIM/Parity 缺值或有效樣本不足"
-    )
-    if len(valid) >= 20 and valid[dim_column].nunique() >= 3:
-      try:
-        import statsmodels.formula.api as smf
-
-        model_data = valid.assign(
-            _milk=valid["daily_milk"],
-            _dim=valid[dim_column],
-            _parity=valid[parity_column],
-            _cow=valid["牛号"],
-        )
-        model = smf.mixedlm(
-            "_milk ~ _dim + I(_dim ** 2) + C(_parity)",
-            data=model_data,
-            groups=model_data["_cow"],
-        ).fit(reml=False, method="lbfgs", disp=False)
-        if model.converged:
-          work.loc[valid.index, "dim_adjusted_deviation"] = model.resid.round(3)
-          work.loc[valid.index, "dim_parity_status"] = (
-              "已使用 DIM/Parity 線性混合模型殘差"
-          )
-        else:
-          LOGGER.error("DIM/Parity mixed model did not converge")
-          work["dim_parity_status"] = (
-              "未校正：DIM/Parity 混合模型未收斂"
-          )
-      except ImportError:
-        LOGGER.exception("statsmodels is required for DIM/Parity mixed model")
-        work["dim_parity_status"] = (
-            "未校正：缺少 statsmodels，無法擬合 DIM/Parity 混合模型"
-        )
-      except (ValueError, np.linalg.LinAlgError):
-        LOGGER.exception("DIM/Parity mixed model fitting failed")
-        work["dim_parity_status"] = (
-            "未校正：DIM/Parity 混合模型擬合失敗"
-        )
   return work
 
 
@@ -505,7 +446,6 @@ def build_lag_response(
   response_columns = [
       ("milk_deviation_7d", "前 7 日乳量偏差"),
       ("milk_deviation_cold_season", "冷季基準乳量偏差"),
-      ("dim_adjusted_deviation", "DIM/Parity 校正乳量偏差"),
   ]
   data = exposure.merge(outcomes, on="date", how="inner").sort_values("date")
   results = []

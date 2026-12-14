@@ -1,19 +1,30 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+import os
+from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any
 
 from backend.cow_audit import build_cow_audit
+from backend.alert_rules import (
+    ALERT_THRESHOLDS,
+    FORECAST_RECORD_FIELDS,
+    apply_alert_rules,
+)
 from backend.cwa_weather import get_weather_bundle
 from backend.milk_slope_predictor import fit_and_forecast_slope
+from backend.simulation import SIMULATION_SCENARIOS, generate_simulation_forecast
+from backend.yield_residuals import (
+    analyze_yield_residuals,
+    build_lmm_projection_map,
+    summarize_daily_heat,
+)
 from backend.microclimate import (
     ANALYSIS_END,
     ANALYSIS_START,
     add_milk_deviation_features,
-    build_lag_response,
     compute_exposure_metrics,
     build_microclimate_comparison,
     load_barn_observations,
@@ -32,6 +43,10 @@ DATA_DIR = BASE_DIR / "data"
 MILK_DIR = BASE_DIR / "output_milk"
 CHART_DIR = BASE_DIR / "output_charts"
 FRONTEND_DIR = BASE_DIR / "frontend"
+DHI_FILE_NAMES = (
+    "台大 DHI2025-1002.xlsx",
+    "台大DHI2026(01-09)-1002.xlsx",
+)
 
 app = FastAPI(title="牛群乳量與微氣候分析平台", version="2.0.0")
 app.add_middleware(
@@ -83,7 +98,15 @@ def load_datasets() -> tuple[pd.DataFrame, pd.DataFrame, dict]:
   if panel_path.exists():
     panel = pd.read_csv(panel_path, parse_dates=["date"], encoding="utf-8-sig")
     panel["date"] = pd.to_datetime(panel["date"]).dt.normalize()
-    panel["牛号"] = panel["牛号"].astype(str)
+    panel["牛号"] = panel["牛号"].astype(str).str.strip()
+    cow_data_ranges = {
+        str(cow_id): {
+            "start": records["date"].min().strftime("%Y-%m-%d"),
+            "end": records["date"].max().strftime("%Y-%m-%d"),
+            "record_count": int(len(records)),
+        }
+        for cow_id, records in panel.groupby("牛号", sort=False)
+    }
     panel = panel[
         panel["date"].between(ANALYSIS_START.normalize(), ANALYSIS_END.normalize())
     ].copy()
@@ -98,6 +121,7 @@ def load_datasets() -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     )
     panel["milk_slope_per_day"] = panel["milk_diff"] / panel["day_gap"]
     panel = add_milk_deviation_features(panel)
+    panel.attrs["cow_data_ranges"] = cow_data_ranges
 
   summary = (
       json.loads(summary_path.read_text(encoding="utf-8"))
@@ -105,6 +129,34 @@ def load_datasets() -> tuple[pd.DataFrame, pd.DataFrame, dict]:
       else {}
   )
   return herd, panel, summary
+
+
+@lru_cache(maxsize=1)
+def load_dhi_records() -> pd.DataFrame | None:
+  configured_paths = [
+      os.environ.get("DHI_2025_PATH"),
+      os.environ.get("DHI_2026_PATH"),
+  ]
+  if any(configured_paths):
+    if not all(configured_paths):
+      return None
+    paths = [Path(path).expanduser() for path in configured_paths]
+  else:
+    candidates = [
+        [DATA_DIR / "dhi" / name for name in DHI_FILE_NAMES],
+        [Path.home() / "Downloads" / name for name in DHI_FILE_NAMES],
+    ]
+    paths = next(
+        (candidate for candidate in candidates if all(path.is_file() for path in candidate)),
+        [],
+    )
+    if not paths:
+      return None
+
+  if not all(path.is_file() for path in paths):
+    return None
+  frames = [pd.read_excel(path) for path in paths]
+  return pd.concat(frames, ignore_index=True)
 
 
 @lru_cache(maxsize=1)
@@ -163,6 +215,28 @@ def load_night_heat_observations() -> pd.DataFrame:
   })
 
 
+def analyze_current_yield_residuals(
+    panel: pd.DataFrame | None = None,
+) -> dict[str, Any]:
+  dhi = load_dhi_records()
+  if dhi is None:
+    return {
+        "available": False,
+        "reason": (
+            "找不到兩份 DHI 活頁簿。請放入 data/dhi/，或設定 "
+            "DHI_2025_PATH 與 DHI_2026_PATH。"
+        ),
+        "records": [],
+    }
+  if panel is None:
+    _, panel, _ = load_datasets()
+  heat = summarize_daily_heat(
+      load_barn_observations(DATA_DIR),
+      load_exposure_metrics(),
+  )
+  return analyze_yield_residuals(panel, dhi, heat)
+
+
 @app.get("/api/operations")
 def get_operations():
   _, panel, _ = load_datasets()
@@ -180,6 +254,19 @@ def get_operations():
       "date": latest_milk_date.strftime("%Y-%m-%d"),
       "days_old": milk_data_age_days,
       "is_stale": milk_data_age_days > 1,
+  }
+  yield_analysis = analyze_current_yield_residuals(panel)
+  residual_by_cow = {}
+  for row in yield_analysis.get("records", []):
+    if row.get("yield_residual") is None or row.get("date") is None:
+      continue
+    previous = residual_by_cow.get(str(row["cow_id"]))
+    if previous is None or row["date"] > previous["date"]:
+      residual_by_cow[str(row["cow_id"])] = row
+  heat_association = yield_analysis.get("strongest_negative_heat_association")
+  heat_sensitivity_by_cow = {
+      str(row["cow_id"]): row
+      for row in yield_analysis.get("individual_heat_sensitivities", [])
   }
 
   night_heat = load_night_heat_observations()
@@ -229,31 +316,6 @@ def get_operations():
       }
       for _, row in heat_for_milk.iterrows()
   ]
-  sensitivity = {}
-  if not heat_for_milk.empty:
-    matched = panel.merge(
-        heat_for_milk[["milk_date", "night_mod_pct"]],
-        left_on="date",
-        right_on="milk_date",
-        how="inner",
-    )
-    matched = matched[
-        (matched["day_gap"] == 1)
-        & matched["milk_slope_per_day"].notna()
-        & matched["night_mod_pct"].notna()
-    ]
-    for cow_id, records in matched.groupby("牛号"):
-      if len(records) < 15 or records["night_mod_pct"].nunique() < 2:
-        continue
-      slope, _ = np.polyfit(
-          records["night_mod_pct"], records["milk_slope_per_day"], 1
-      )
-      if slope < 0:
-        sensitivity[str(cow_id)] = {
-            "slope_per_10pct": round(float(slope * 10), 3),
-            "observations": int(len(records)),
-        }
-
   priority_cows = []
   for cow_id, records in panel.groupby("牛号"):
     latest = records.sort_values("date").iloc[-1]
@@ -273,7 +335,8 @@ def get_operations():
         and latest_slope is not None
         and latest_slope < -0.5
     )
-    heat_result = sensitivity.get(str(cow_id))
+    heat_result = heat_sensitivity_by_cow.get(str(cow_id))
+    residual_result = residual_by_cow.get(str(cow_id))
     data_quality_flags = []
     lag_from_herd_days = int((latest_milk_date - latest["date"]).days)
     if lag_from_herd_days > 1:
@@ -282,6 +345,15 @@ def get_operations():
       )
     if gap is not None and gap > 1:
       data_quality_flags.append(f"個體乳量紀錄間隔 {gap} 天")
+    if residual_result is None:
+      if yield_analysis.get("available"):
+        data_quality_flags.append("最近乳量日無可用 DHI／DIM 個體基準與 LMM 殘差")
+      else:
+        data_quality_flags.append("DHI／DIM 個體基準或 LMM 分析不可用")
+    elif residual_result["date"] < latest["date"].strftime("%Y-%m-%d"):
+      data_quality_flags.append(
+          f"最近可用 LMM 殘差日期為 {residual_result['date']}，未對齊最新乳量日"
+      )
     audit_records = build_cow_audit(records, str(cow_id))
     recent_audit_records = [
         row for row in audit_records
@@ -299,8 +371,34 @@ def get_operations():
             f"原始乳量候選異常（{latest_audit['date']}）："
             + "、".join(audit_flags)
         )
-    if not is_daily_drop and heat_result is None and not data_quality_flags:
+    if (
+        not is_daily_drop
+        and heat_result is None
+        and residual_result is None
+        and not data_quality_flags
+    ):
       continue
+    residual_value = (
+        float(residual_result["yield_residual"])
+        if residual_result is not None else None
+    )
+    residual_scale = np.sqrt(
+        float(yield_analysis.get("residual_variance") or 0.0)
+    )
+    residual_z = (
+        round(residual_value / residual_scale, 3)
+        if residual_value is not None and residual_scale > 0 else None
+    )
+    reasons = []
+    if is_daily_drop:
+      reasons.append("最新單日斜率 < -0.5 kg/頭/天")
+    if residual_value is not None:
+      reasons.append(f"最近 LMM 殘差 {residual_value:+.2f} kg/頭")
+    if heat_result is not None:
+      reasons.append(
+          f"個體殘差與 {heat_result['exposure']} L{heat_result['lag_days']} "
+          f"關聯 r={heat_result['correlation']}"
+      )
 
     priority_cows.append({
         "cow_id": str(cow_id),
@@ -319,33 +417,44 @@ def get_operations():
         ),
         "day_gap": gap,
         "daily_drop_alert": is_daily_drop,
-        "heat_sensitivity_per_10pct": (
-            heat_result["slope_per_10pct"] if heat_result else None
+        "residual_date": (
+            residual_result["date"] if residual_result is not None else None
         ),
-        "sensitivity_observations": (
-            heat_result["observations"] if heat_result else 0
+        "yield_residual_kg": (
+            round(residual_value, 3) if residual_value is not None else None
+        ),
+        "yield_residual_z": residual_z,
+        "residual_baseline_status": (
+            residual_result["lmm_status"] if residual_result is not None
+            else "未對齊／不可用"
+        ),
+        "heat_exposure_metric": (
+            heat_result["exposure"] if heat_result else None
+        ),
+        "heat_exposure_lag_days": (
+            heat_result["lag_days"] if heat_result else None
+        ),
+        "heat_residual_correlation": (
+            heat_result["correlation"] if heat_result else None
+        ),
+        "heat_residual_slope_kg_per_unit": (
+            heat_result["slope_kg_per_exposure_unit"]
+            if heat_result else None
+        ),
+        "heat_sensitivity_observations": (
+            heat_result["n_days"] if heat_result else 0
         ),
         "data_quality_flags": data_quality_flags,
-        "reasons": [
-            *(
-                ["最新單日斜率 < -0.5 kg/頭/天"]
-                if is_daily_drop
-                else []
-            ),
-            *(
-                ["歷史資料顯示對夜間熱累積較敏感"]
-                if heat_result
-                else []
-            ),
-        ],
+        "reasons": reasons,
     })
 
   priority_cows.sort(
       key=lambda cow: (
           not cow["daily_drop_alert"],
-          cow["heat_sensitivity_per_10pct"]
-          if cow["heat_sensitivity_per_10pct"] is not None
-          else 0,
+          cow["yield_residual_z"]
+          if cow["yield_residual_z"] is not None else 0,
+          cow["heat_residual_correlation"]
+          if cow["heat_residual_correlation"] is not None else 0,
           cow["slope_per_day"] if cow["slope_per_day"] is not None else 0,
       )
   )
@@ -354,6 +463,14 @@ def get_operations():
       "milk_data": milk_data,
       "night_heat_by_milk_date": night_heat_by_milk_date,
       "priority_cows": priority_cows,
+      "yield_baseline": {
+          "available": bool(yield_analysis.get("available")),
+          "training_samples": yield_analysis.get("training_samples"),
+          "training_cows": yield_analysis.get("training_cows"),
+          "residual_variance": yield_analysis.get("residual_variance"),
+          "strongest_negative_heat_association": heat_association,
+          "reason": yield_analysis.get("reason"),
+      },
       "thresholds": {
           "daily_drop_slope": -0.5,
           "minimum_sensitivity_observations": 15,
@@ -401,14 +518,16 @@ def get_heat_metrics(
   }
 
 
-@app.get("/api/lag-response")
-def get_lag_response():
-  herd, _, _ = load_datasets()
-  exposure = load_exposure_metrics()
-  outcomes = herd.rename(columns={"herd_mean_milk": "daily_milk"}).copy()
-  outcomes["牛号"] = "全群"
-  outcomes = add_milk_deviation_features(outcomes)
-  return build_lag_response(exposure, outcomes)
+@app.get("/api/yield-residuals")
+def get_yield_residuals():
+  result = analyze_current_yield_residuals()
+  return {
+      **result,
+      "analysis_period": {
+      "start": ANALYSIS_START.strftime("%Y-%m-%d"),
+      "end": ANALYSIS_END.strftime("%Y-%m-%d"),
+      },
+  }
 
 
 @app.get("/api/cow-audit/{cow_id}")
@@ -425,6 +544,10 @@ def get_cow_audit(cow_id: str = "11025"):
 def get_session_analysis():
   _, panel, _ = load_datasets()
   exposure = load_exposure_metrics()
+  if exposure.empty:
+    exposure = pd.DataFrame(columns=[
+        "date", "thi72_excess_unit_hours", "night_thi78_excess_unit_hours"
+    ])
   if panel.empty:
     return {
         "available": False,
@@ -467,10 +590,21 @@ def get_session_analysis():
     }
 
   session_frame = pd.DataFrame(records)
-  session_frame["Date"] = pd.to_datetime(session_frame["Date"])
-  daily_session = session_frame.groupby(
+  session_frame["Date"] = pd.to_datetime(
+      session_frame["Date"]
+  ).dt.normalize()
+  cow_session = session_frame.groupby(
+      ["Cow_ID", "Date", "Session_AM_PM"], as_index=False
+  ).agg(
+      milk_kg=("milk_kg", "mean"),
+      raw_record_count=("milk_kg", "size"),
+  )
+  daily_session = cow_session.groupby(
       ["Date", "Session_AM_PM"], as_index=False
-  )["milk_kg"].mean()
+  ).agg(
+      milk_kg=("milk_kg", "mean"),
+      cow_count=("Cow_ID", "nunique"),
+  )
   links = []
   for session, metric, shift in (
       ("PM", "thi72_excess_unit_hours", 0),
@@ -489,8 +623,11 @@ def get_session_analysis():
         {
             "x": round(float(row[metric]), 4),
             "y": round(float(row["milk_kg"]), 4),
+            "cow_count": int(row["cow_count"]),
         }
-        for _, row in joined[[metric, "milk_kg"]].dropna().iterrows()
+        for _, row in joined[
+            [metric, "milk_kg", "cow_count"]
+        ].dropna().iterrows()
     ]
     links.append({
         "session": session,
@@ -503,13 +640,33 @@ def get_session_analysis():
   return {
       "available": True,
       "structure": "(Cow_ID, Date, Session_AM_PM)",
-      "time_basis": "按資料中的擠乳時間分 AM（<12:00）／PM（≥12:00），沒有依欄位序號臆測。",
+      "time_basis": (
+          "依原始擠乳時間分類：<12:00 為 AM，≥12:00（含 12:00）為 PM；"
+          "不依欄位序號猜測。"
+      ),
+      "aggregation_note": (
+          "先對同一牛隻／日期／時段的多筆乳量取平均，再對同日各牛隻平均取日期層級平均；"
+          "迴歸每個點是一個日期，不把牛日當成獨立氣象樣本。"
+      ),
+      "limitation_note": (
+          "日期層級描述性關聯未控制個體泌乳期、胎次、健康與重複量測差異，"
+          "相關不等於因果，也不是個體效應估計。"
+      ),
       "records": [
           {
               **record,
               "Date": pd.Timestamp(record["Date"]).strftime("%Y-%m-%d"),
           }
-          for record in records
+          for record in cow_session.assign(
+              Date=cow_session["Date"].dt.strftime("%Y-%m-%d")
+          ).to_dict(orient="records")
+      ],
+      "daily_records": [
+          {
+              **record,
+              "Date": pd.Timestamp(record["Date"]).strftime("%Y-%m-%d"),
+          }
+          for record in daily_session.to_dict(orient="records")
       ],
       "associations": links,
   }
@@ -573,15 +730,11 @@ def get_overview(
     raise HTTPException(status_code=400, detail="起始日期不能晚於結束日期")
 
   # 依選擇對象（全群平均 或 單一牛號）決定明細來源
+  cow_id = cow_id.strip()
   available_data_range = None
-  if cow_id != "ALL" and not panel.empty:
+  if cow_id != "ALL":
     individual_records = panel[panel["牛号"] == cow_id].copy()
-    if not individual_records.empty:
-      available_data_range = {
-          "start": individual_records["date"].min().strftime("%Y-%m-%d"),
-          "end": individual_records["date"].max().strftime("%Y-%m-%d"),
-          "record_count": int(len(individual_records)),
-      }
+    available_data_range = panel.attrs.get("cow_data_ranges", {}).get(cow_id)
     target_df = individual_records
     target_df = target_df.rename(
         columns={
@@ -591,10 +744,8 @@ def get_overview(
             "prev_date": "prev_date_val",
             "milk_deviation_7d": "milk_deviation_7d",
             "milk_deviation_cold_season": "milk_deviation_cold_season",
-            "dim_adjusted_deviation": "dim_adjusted_deviation",
             "milk_7d_prior_mean": "milk_7d_prior_mean",
             "cold_season_baseline": "cold_season_baseline",
-            "dim_parity_status": "dim_parity_status",
         }
     )
     target_label = f"個別牛號：{cow_id}"
@@ -614,8 +765,7 @@ def get_overview(
     target_df = target_df.merge(
         herd_features[[
             "date", "milk_deviation_7d", "milk_deviation_cold_season",
-            "dim_adjusted_deviation", "milk_7d_prior_mean",
-            "cold_season_baseline", "dim_parity_status",
+            "milk_7d_prior_mean", "cold_season_baseline",
         ]],
         on="date",
         how="left",
@@ -789,13 +939,6 @@ def get_overview(
               float(r["milk_deviation_cold_season"])
               if pd.notna(r.get("milk_deviation_cold_season")) else None
           ),
-          "dim_adjusted_deviation": (
-              float(r["dim_adjusted_deviation"])
-              if pd.notna(r.get("dim_adjusted_deviation")) else None
-          ),
-          "dim_parity_status": r.get(
-              "dim_parity_status", "未校正：資料尚未提供 DIM/Parity"
-          ),
       }
       for _, r in filtered.iterrows()
   ]
@@ -822,95 +965,17 @@ def get_overview(
 @app.get("/api/forecast")
 def get_forecast(
     horizon_days: int = Query(default=3, ge=1, le=7),
-    temp_shift_c: float = Query(default=0.0, ge=-2.0, le=5.0),
     herd_size: int = Query(default=40, ge=1, le=2000),
     base_price: float = Query(default=34.0, ge=5.0, le=200.0),
-    weather_basis: Literal["latest", "cwa"] = Query(default="latest"),
 ):
-  herd, _, summary = load_datasets()
-  weather_bundle = get_weather_bundle()
-  external_forecasts = (
-      weather_bundle["forecast"].get("data")
-      if isinstance(weather_bundle["forecast"].get("data"), list)
-      else []
-  )
+  herd, _, _ = load_datasets()
   latest_milk_date = herd["date"].max()
-  target_dates = [
-      (latest_milk_date + pd.Timedelta(days=step)).strftime("%Y-%m-%d")
-      for step in range(1, horizon_days + 1)
-  ]
-  forecast_by_date = {row["date"]: row for row in external_forecasts}
-  date_matched_weather = [forecast_by_date.get(day) for day in target_dates]
-  matched_weather = (
-      date_matched_weather
-      if weather_basis == "cwa"
-      else [None] * len(target_dates)
-  )
-  exposure = load_exposure_metrics()
-  history = herd[["date", "mean_slope_per_day", "herd_day_gap"]].merge(
-      exposure[["date", "thi72_excess_unit_hours"]],
-      on="date",
-      how="inner",
-  )
-  history = history[history["herd_day_gap"] == 1]
-  association = regression_summary(
-      history["thi72_excess_unit_hours"], history["mean_slope_per_day"]
-  )
-  typical_excess = (
-      float(history["thi72_excess_unit_hours"].median())
-      if not history.empty else None
-  )
-  microclimate = load_microclimate_data()
-  barn_delta = float(
-      (microclimate["historical_delta"] or {}).get("thi_diff", 0.0)
-  )
-  adjustments = []
-  projected_weather = []
-  for row in matched_weather:
-    if row is None or typical_excess is None or association["slope"] is None:
-      adjustments.append(0.0)
-      projected_weather.append(None if row is None else {
-          **row,
-          "estimated_barn_thi": round(float(row["thi"]) + barn_delta, 2),
-          "thi72_excess_proxy_unit_hours": None,
-      })
-      continue
-    barn_thi = float(row["thi"]) + barn_delta
-    excess_proxy = max(0.0, barn_thi - 72.0) * 24.0
-    adjustments.append(
-        float(association["slope"]) * (excess_proxy - typical_excess)
-    )
-    projected_weather.append({
-        **row,
-        "estimated_barn_thi": round(barn_thi, 2),
-        "thi72_excess_proxy_unit_hours": round(excess_proxy, 2),
-    })
-  daily_weather = []
-  for row in external_forecasts:
-    barn_thi = float(row["thi"]) + barn_delta
-    daily_weather.append({
-        **row,
-        "estimated_barn_thi": round(barn_thi, 2),
-        "heat_risk_level": (
-            "高熱負荷（THI≥78）" if barn_thi >= 78
-            else "留意（THI≥72）" if barn_thi >= 72
-            else "低於 THI 72"
-        ),
-    })
-  forecast_dates = [row["date"] for row in daily_weather]
-  as_of_date = date.today().isoformat()
-
   result = fit_and_forecast_slope(
       herd_df=herd,
-      summary_data=summary,
       horizon_days=horizon_days,
-      temp_shift_c=temp_shift_c,
       herd_size=herd_size,
       effective_price_per_kg=base_price,
-      forecast_slope_adjustments=adjustments,
   )
-  for forecast, weather in zip(result["forecasts"], projected_weather):
-    forecast["weather"] = weather
   forecast_baseline = herd[
       (herd["herd_day_gap"] == 1) & herd["herd_mean_milk"].notna()
   ].tail(5)
@@ -921,54 +986,152 @@ def get_forecast(
       }
       for row in forecast_baseline[["date", "herd_mean_milk"]].itertuples(index=False)
   ]
-  matched_count = sum(row is not None for row in date_matched_weather)
-  result["weather_forecast"] = {
-      "station_id": weather_bundle["station_id"],
-      "station_url": weather_bundle["station_url"],
-      "forecast_source": weather_bundle["forecast"]["source"],
-      "forecast_stale": weather_bundle["forecast"]["stale"],
-      "forecast_warning": weather_bundle["forecast"]["warning"],
-      "matched_days": matched_count,
-      "weather_basis": weather_basis,
-      "weather_adjusted": weather_basis == "cwa" and matched_count > 0,
-      "weather_basis_note": (
-          "CWA 模式只在預報日期與乳量預測日期相同時套用；"
-          "日期未對齊時維持最新實測基準，不作日期平移。"
-          if weather_basis == "cwa"
-          else "目前使用最新乳量與歷史趨勢基準；CWA 天氣資料不調整乳量斜率。"
-      ),
-      "requested_days": len(target_dates),
-      "daily_forecast": daily_weather,
-      "available_future_days": sum(
-          forecast_date > as_of_date for forecast_date in forecast_dates
-      ),
-      "forecast_date_range": (
-          {"start": forecast_dates[0], "end": forecast_dates[-1]}
-          if forecast_dates else None
-      ),
-      "observation": weather_bundle["observation"]["data"],
-      "as_of_date": as_of_date,
+  as_of_date = date.today()
+  result["forecast_context"] = {
       "milk_data_as_of": latest_milk_date.strftime("%Y-%m-%d"),
-      "milk_data_age_days": max(0, (date.today() - latest_milk_date.date()).days),
-      "milk_data_stale": (
-          date.today() - latest_milk_date.date()
-      ).days > 1,
+      "milk_data_age_days": max(0, (as_of_date - latest_milk_date.date()).days),
+      "milk_data_stale": (as_of_date - latest_milk_date.date()).days > 1,
       "projection_note": (
           f"推估基準資料截至 {latest_milk_date.strftime('%Y-%m-%d')}；"
           f"曲線為由該基準延伸的未來 {horizon_days} 天情境推估，非即時乳量觀測。"
       ),
-      "barn_thi_delta_assumption": barn_delta,
-      "barn_thi_delta_aligned_hours": microclimate["aligned_hours"],
-      "heat_slope_association": association,
-      "association_note": (
-          "歷史描述性 OLS（THI≥72 超額時數對全群日斜率）；非因果估計。"
-      ),
-      "excess_proxy_note": (
-          "以每日預報平均 THI 推估 max(THI−72, 0)×24，並加歷史舍內外平均 ΔTHI；"
-          "不是逐時預報，且僅在預報日期與乳量預測日期相同時套用。"
-      ),
   }
   return result
+
+
+@app.get("/api/simulation/forecast")
+def get_simulation_forecast(
+    source: str = "simulation",
+    scenario: str = "all",
+    days: int = Query(default=7, ge=1, le=7),
+    seed: int = Query(default=42, ge=0),
+):
+  if source not in {"simulation", "model", "barn_feed"}:
+    raise HTTPException(status_code=400, detail=f"未知資料來源：{source}")
+  if scenario != "all" and scenario not in SIMULATION_SCENARIOS:
+    raise HTTPException(status_code=400, detail=f"未知模擬情境：{scenario}")
+  if source == "barn_feed":
+    raise HTTPException(
+        status_code=503,
+        detail="牛舍內部自動資料來源尚未串接；目前不提供即時乳量或溫濕度預警。",
+    )
+
+  herd, panel, _ = load_datasets()
+  if herd.empty:
+    raise HTTPException(status_code=404, detail="沒有可用的全群乳量基準資料")
+  baseline_date = herd["date"].max().normalize()
+
+  if source == "simulation":
+    try:
+      forecast_start_date = max(
+          pd.Timestamp(date.today() + timedelta(days=1)),
+          baseline_date + pd.Timedelta(days=1),
+      )
+      dhi = load_dhi_records()
+      physiological_projection = (
+          build_lmm_projection_map(
+              panel=panel,
+              dhi=dhi,
+              daily_heat=summarize_daily_heat(
+                  load_barn_observations(DATA_DIR),
+                  load_exposure_metrics(),
+              ),
+              baseline_date=baseline_date,
+              forecast_start_date=forecast_start_date,
+              days=days,
+          )
+          if dhi is not None else {
+              "available": False,
+              "available_cows": 0,
+              "reason": "找不到 DHI 活頁簿；不推測個體生理基線。",
+          }
+      )
+      return generate_simulation_forecast(
+          panel=panel,
+          baseline_date=baseline_date,
+          days=days,
+          scenario=scenario,
+          seed=seed,
+          forecast_start_date=forecast_start_date,
+          physiological_projection=physiological_projection,
+      )
+    except ValueError as error:
+      raise HTTPException(status_code=400, detail=str(error)) from error
+
+  model_forecast = get_forecast(
+      horizon_days=days,
+      herd_size=40,
+      base_price=34.0,
+  )
+  baseline_label = model_forecast["forecast_context"]["milk_data_as_of"]
+  latest_herd_milk = herd.loc[
+      herd["date"] == pd.Timestamp(baseline_label), "herd_mean_milk"
+  ].dropna()
+  baseline_milk = (
+      float(latest_herd_milk.iloc[-1]) if not latest_herd_milk.empty else None
+  )
+  records = []
+  for forecast in model_forecast.get("forecasts", []):
+    record = {
+        "source": "model",
+        "is_simulated": False,
+        "scenario": None,
+        "baseline_date": baseline_label,
+        "forecast_date": forecast["date"],
+        "cow_id": "全群平均",
+        "milk_baseline_date": baseline_label,
+        "baseline_milk_kg": baseline_milk,
+        "predicted_milk_kg": forecast["pred_milk_per_cow"],
+        "physiological_baseline_available": False,
+        "expected_natural_yield_kg": None,
+        "expected_natural_change_kg": None,
+        "scenario_extra_change_kg": None,
+        "scenario_component_label": "既有全群模型（未拆分生理／熱負荷）",
+        "predicted_slope_kg_per_day": forecast["pred_slope"],
+        "temperature_c_hourly": [None] * 24,
+        "relative_humidity_pct_hourly": [None] * 24,
+        "thi_hourly": [None] * 24,
+        "valid_sensor_hours": 0,
+        "night_sensor_hours": 0,
+        "thi72_hours": 0,
+        "thi78_hours": 0,
+        "night_thi_below68_max_consecutive_hours": 0,
+        "milk_baseline_aligned": True,
+        "data_quality_flags": [
+            "全群模型沒有個體逐時 THI 與個體乳量對齊資料",
+        ],
+        "warning_level": "",
+        "trigger_reasons": [],
+        "recommended_actions": "",
+    }
+    apply_alert_rules(record)
+    if tuple(record) != FORECAST_RECORD_FIELDS:
+      raise RuntimeError("既有模型預測輸出欄位與模擬標準格式不一致")
+    records.append(record)
+
+  return {
+      "source": "model",
+      "is_simulated": False,
+      "baseline_date": baseline_label,
+      "days": days,
+      "scenario": None,
+      "assumption": (
+          "此來源呈現既有全群模型推估；模型資料沒有與個體乳量對齊的逐時 THI，"
+          "因此巡視分級標記資料不足，不將日均值替代逐時熱負荷。"
+      ),
+      "physiological_projection": {
+          "available": False,
+          "available_cows": 0,
+          "reason": (
+              "此來源是全群斜率模型，沒有個體 DHI／DIM 與舍內 THI 對齊，"
+              "不拆分個體生理變化或熱負荷額外變化。"
+          ),
+      },
+      "history_baseline_by_cow": [],
+      "records": records,
+      "record_fields": list(FORECAST_RECORD_FIELDS),
+      "alert_thresholds": ALERT_THRESHOLDS,
+  }
 
 
 if CHART_DIR.exists():
@@ -1016,9 +1179,16 @@ def get_research_gallery():
           ),
       },
       {
-          "term": "乳量偏差與 DIM/Parity 校正",
+          "term": "乳量偏差",
           "desc": (
-              "前 7 個曆日的有效乳量平均與冷季（12–3 月）個體基準偏差；DIM/Parity 欄位尚未提供，因此校正欄留空、不宣稱已校正。"
+              "前 7 個曆日的有效乳量平均與冷季（12–3 月）個體基準偏差；DIM／胎次模型殘差另於產量殘差分析呈現。"
+          ),
+      },
+      {
+          "term": "LMM 乳量殘差",
+          "desc": (
+              "僅用 THI<68 的舒適期資料估計 DIM、DIM²、胎次固定效果與牛號隨機截距；"
+              "殘差為實際乳量減期望乳量，為熱負荷、應激及未納入因素的綜合反映，非因果診斷。"
           ),
       },
       {
@@ -1259,14 +1429,26 @@ def get_research_gallery():
     )
 
   chart_paths = {}
+  excluded_aggregate_charts = {
+      "herd_milk_slope_timeline.png",
+      "herd_night_heat_vs_slope.png",
+      "night_heat_drop_probability.png",
+      "production_recovery_lag1_3.png",
+      "individual_night_heat_slopes.png",
+  }
   if CHART_DIR.exists():
-    chart_paths.update({path.name: path for path in CHART_DIR.glob("*.png")})
+    chart_paths.update({
+        path.name: path for path in CHART_DIR.glob("*.png")
+        if path.name not in excluded_aggregate_charts
+    })
   legacy_diurnal_chart = BASE_DIR / "diurnal_heating_cooling.png"
   if legacy_diurnal_chart.is_file():
     chart_paths[legacy_diurnal_chart.name] = legacy_diurnal_chart
 
   charts = []
   for filename in sorted(chart_paths):
+    if filename in excluded_aggregate_charts:
+      continue
     if filename in chart_guides:
       guide = chart_guides[filename]
     else:
