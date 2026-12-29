@@ -9,3 +9,5 @@ services:
     envVars:
       - key: REPORT_DIR
         value: public_reports
+      - key: DATABASE_URL
+        sync: false

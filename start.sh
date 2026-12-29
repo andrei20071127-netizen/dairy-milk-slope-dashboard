@@ -2,8 +2,7 @@
 set -eu
 
 cd "$(dirname "$0")"
-PORT="${PORT:-8000}"
-HOST="${HOST:-0.0.0.0}"
+PORT=8000
 
 if [ ! -x ".venv-2/bin/uvicorn" ]; then
   echo "找不到 .venv-2/bin/uvicorn；請先建立並安裝專案執行環境。" >&2
@@ -20,7 +19,4 @@ if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   exit 1
 fi
 
-exec .venv-2/bin/uvicorn backend.main:app \
-  --host "$HOST" \
-  --port "$PORT" \
-  --proxy-headers
+exec .venv-2/bin/uvicorn backend.main:app --host 127.0.0.1 --port "$PORT"

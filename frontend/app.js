@@ -28,6 +28,8 @@ let latestSimulationData = null;
 let simulationRequestId = 0;
 let yieldResidualData = null;
 let milkModelAuditData = null;
+let thiStep4Data = null;
+let milkAuditRecordsPage = { items: [], total: 0, page: 1, limit: 200 };
 let expandedSimulationCowIds = new Set();
 
 function switchPage(pageId, btnEl) {
@@ -101,9 +103,37 @@ async function initCowOptions() {
 
 async function fetchJson(url) {
   const response = await fetch(url);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.detail || `請求失敗：${response.status}`);
-  return data;
+  const text = await response.text();
+  if (!response.ok) {
+    let data;
+    try {
+      data = text.trim() ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    const message = data?.detail || data?.error?.message;
+    throw new Error(message || `請求失敗（HTTP ${response.status}）。`);
+  }
+  if (!text.trim()) {
+    throw new Error(`伺服器回傳空白內容（HTTP ${response.status}）。`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`伺服器回應不是有效 JSON（HTTP ${response.status}）。`);
+  }
+}
+
+function showRetryError(target, error, retry) {
+  target.replaceChildren();
+  const message = document.createElement("span");
+  message.textContent = `載入失敗：${error.message} `;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "secondary-btn";
+  button.textContent = "重試";
+  button.addEventListener("click", retry);
+  target.append(message, button);
 }
 
 async function loadCore1Summary() {
@@ -1388,6 +1418,7 @@ window.addEventListener("resize", () => {
       loadResearchGallery(),
       loadExpertAnalytics(),
       loadModelMetrics(),
+      loadMilkModelAudit(),
     ]);
   } catch (error) {
     showError(`平台初始載入失敗：${error.message}`);
@@ -1420,11 +1451,17 @@ async function loadMilkModelAudit() {
   const note = document.getElementById("milk-model-audit-note");
   note.textContent = "正在載入分段模型健檢與稽核資料…";
   try {
-    milkModelAuditData = await fetchJson("/api/milk-model-audit");
+    const [summary, step4] = await Promise.all([
+      fetchJson("/api/audit/summary"),
+      fetchJson("/api/thi/step4"),
+    ]);
+    milkModelAuditData = summary;
+    thiStep4Data = step4;
     renderMilkModelAudit();
+    renderThiStep4();
+    await loadAuditRecords(1);
   } catch (error) {
-    note.textContent = `模型稽核資料載入失敗：${error.message}`;
-    showError(`模型稽核資料載入失敗：${error.message}`);
+    showRetryError(note, error, loadMilkModelAudit);
   }
 }
 
@@ -1432,7 +1469,6 @@ function renderMilkModelAudit() {
   if (!milkModelAuditData) return;
   const data = milkModelAuditData;
   const note = document.getElementById("milk-model-audit-note");
-  const records = data.records || [];
   if (!data.available) {
     note.textContent = data.reason || "目前沒有可用的模型稽核資料。";
     return;
@@ -1445,7 +1481,7 @@ function renderMilkModelAudit() {
   const kpiItems = [
     ["250 天核心牛隻", `${coverage.core_cows ?? 0} / ${coverage.total_cows ?? 0} 頭`],
     ["核心牛群紀錄涵蓋", `${coverage.core_records ?? 0} / ${coverage.total_records ?? 0} 筆（${coverage.record_share == null ? "—" : `${(coverage.record_share * 100).toFixed(1)}%`}）`],
-    ["AM/PM 錯置檢核", data.ampm_check_enabled ? "已啟用" : "停用"],
+    ["AM/PM 錯置檢核", "停用"],
   ];
   document.getElementById("milk-model-audit-kpis").innerHTML = kpiItems.map(([label, value]) =>
     `<div class="kpi-item"><div class="kpi-label">${escapeHtml(label)}</div><div class="kpi-val">${escapeHtml(value)}</div></div>`
@@ -1480,67 +1516,96 @@ function renderMilkModelAudit() {
     data.cross_parity_missing_early_cows || [],
     ["cow_id", "parities", "segment_count", "crosses_parity", "missing_early_ramp_segments"]
   );
-  renderMilkAuditTable(
-    "milk-audit-todo",
-    data.audit_todo || [],
-    ["date", "cow_id", "segment_id", "outlier_reason", "fit_status", "fallback_reason"],
-    100
-  );
-
-  const cowSelect = document.getElementById("milk-audit-cow");
-  const oldCow = cowSelect.value;
-  const cowIds = [...new Set(records.map((row) => String(row.cow_id)).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b));
-  cowSelect.innerHTML = [
-    ...cowIds.map((cowId) =>
-      `<option value="${escapeHtml(cowId)}">牛號 ${escapeHtml(cowId)}</option>`
-    ),
-  ].join("");
-  cowSelect.value = cowIds.includes(oldCow) ? oldCow : cowIds[0] || "";
-  updateMilkAuditSegments();
-  drawMilkModelAuditChart();
 }
 
-function updateMilkAuditSegments() {
-  const cowId = document.getElementById("milk-audit-cow").value;
-  const segmentSelect = document.getElementById("milk-audit-segment");
-  const oldSegment = segmentSelect.value;
-  const records = milkModelAuditData?.records || [];
-  const segments = [...new Set(records
-    .filter((row) => String(row.cow_id) === cowId)
-    .map((row) => String(row.segment_id))
-    .filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  segmentSelect.innerHTML = [
-    '<option value="all">全部分段</option>',
-    ...segments.map((segment) =>
-      `<option value="${escapeHtml(segment)}">${escapeHtml(segment)}</option>`
-    ),
-  ].join("");
-  segmentSelect.value = segments.includes(oldSegment) ? oldSegment : "all";
+function renderThiStep4() {
+  const container = document.getElementById("thi-step4-results");
+  if (!thiStep4Data) return;
+  const cohorts = {
+    legacy: "舊版母體",
+    cleaned_all: "清理後全體",
+    core_herd: "核心牛群",
+  };
+  const rows = Object.entries(thiStep4Data.best_correlations || {});
+  const table = rows.length
+    ? `<table><thead><tr><th>群組</th><th>指標</th><th>最佳 Lag</th><th>n</th><th>Pearson r</th><th>Linear slope</th></tr></thead><tbody>${rows.map(([cohort, item]) =>
+      `<tr><td>${escapeHtml(cohorts[cohort] || cohort)}</td><td>${escapeHtml(item.metric)}</td><td>${escapeHtml(item.lag_days)}</td><td>${escapeHtml(item.n)}</td><td>${escapeHtml(item.pearson_r)}</td><td>${escapeHtml(item.linear_slope)}</td></tr>`
+    ).join("")}</tbody></table>`
+    : '<p class="muted-text">尚無 Step 4 指標。</p>';
+  const impact = thiStep4Data.exclusion_impact || {};
+  const excluded = Array.isArray(impact.excluded_cows)
+    ? impact.excluded_cows.join(", ")
+    : "—";
+  container.innerHTML = `<p class="data-gap-note">探索性結果，非因果結論。排除影響：${escapeHtml(excluded)}；最大 |Δr|=${escapeHtml(impact.max_abs_delta_r ?? "—")}，最大 |Δ係數|=${escapeHtml(impact.max_abs_delta_linear_coef ?? "—")}。</p>${table}`;
+}
+
+async function loadAuditRecords(page = 1) {
+  const status = document.getElementById("milk-audit-records-status");
+  status.textContent = "正在載入明細…";
+  const params = new URLSearchParams({ page: String(page), limit: "200" });
+  const cowId = document.getElementById("milk-audit-cow").value.trim();
+  const segmentId = document.getElementById("milk-audit-segment").value.trim();
+  const startDate = document.getElementById("milk-audit-date-start").value;
+  const endDate = document.getElementById("milk-audit-date-end").value;
+  const fitStatus = document.getElementById("milk-audit-fit-status").value;
+  if (cowId) params.set("cow_id", cowId);
+  if (segmentId) params.set("segment_id", segmentId);
+  if (startDate) params.set("start_date", startDate);
+  if (endDate) params.set("end_date", endDate);
+  if (fitStatus) params.set("fit_status", fitStatus);
+  if (document.getElementById("milk-audit-core").value === "core") {
+    params.set("core_only", "true");
+  }
+  try {
+    milkAuditRecordsPage = await fetchJson(`/api/audit/records?${params}`);
+    status.textContent = "";
+    renderMilkAuditTable(
+      "milk-audit-records-table",
+      milkAuditRecordsPage.items || [],
+      ["date", "cow_id", "segment_id", "dim", "daily_milk", "fit_status", "is_outlier_modeling"],
+      milkAuditRecordsPage.limit
+    );
+    renderAuditPagination();
+    drawMilkModelAuditChart();
+  } catch (error) {
+    showRetryError(status, error, () => loadAuditRecords(page));
+  }
+}
+
+function renderAuditPagination() {
+  const container = document.getElementById("milk-audit-pagination");
+  const { page, limit, total } = milkAuditRecordsPage;
+  const pageCount = Math.max(1, Math.ceil(total / limit));
+  const label = document.createElement("span");
+  label.textContent = `第 ${page} / ${pageCount} 頁，共 ${total.toLocaleString()} 筆`;
+  const previous = document.createElement("button");
+  previous.type = "button";
+  previous.className = "secondary-btn";
+  previous.textContent = "上一頁";
+  previous.disabled = page <= 1;
+  previous.addEventListener("click", () => loadAuditRecords(page - 1));
+  const next = document.createElement("button");
+  next.type = "button";
+  next.className = "secondary-btn";
+  next.textContent = "下一頁";
+  next.disabled = page >= pageCount;
+  next.addEventListener("click", () => loadAuditRecords(page + 1));
+  container.replaceChildren(previous, label, next);
 }
 
 function drawMilkModelAuditChart() {
   const data = milkModelAuditData;
   if (!data) return;
-  updateMilkAuditSegments();
-  const cowId = document.getElementById("milk-audit-cow").value;
-  const segment = document.getElementById("milk-audit-segment").value;
-  const startDate = document.getElementById("milk-audit-date-start").value;
-  const endDate = document.getElementById("milk-audit-date-end").value;
-  const coreOnly = document.getElementById("milk-audit-core").value === "core";
-  const plotted = (data.records || []).filter((row) =>
-    String(row.cow_id) === cowId &&
-    (segment === "all" || String(row.segment_id) === segment) &&
-    (!startDate || row.date >= startDate) &&
-    (!endDate || row.date <= endDate) &&
-    (!coreOnly || row.is_core_250d)
-  ).sort((a, b) =>
-    String(a.cow_id).localeCompare(String(b.cow_id)) ||
-    String(a.segment_id).localeCompare(String(b.segment_id), undefined, { numeric: true }) ||
-    String(a.date).localeCompare(String(b.date))
-  );
+  const plotted = milkAuditRecordsPage.items || [];
   const chartElement = document.getElementById("milk-model-audit-chart");
+  const chartNote = document.getElementById("milk-model-audit-chart-note");
+  const cowId = document.getElementById("milk-audit-cow").value.trim();
+  if (!cowId) {
+    milkModelAuditChart?.clear();
+    chartNote.textContent = "請輸入牛號以繪製個體曲線；明細可先瀏覽全體資料。";
+    return;
+  }
+  chartNote.textContent = "";
   if (!milkModelAuditChart) milkModelAuditChart = echarts.init(chartElement);
   if (!plotted.length) {
     milkModelAuditChart.clear();
@@ -1972,8 +2037,7 @@ function renderIndividualHeatSensitivity(data) {
 
 async function loadResearchGallery() {
   try {
-    const res = await fetch("/api/research-gallery");
-    const data = await res.json();
+    const data = await fetchJson("/api/research-gallery");
 
     const glossaryEl = document.getElementById("indicator-glossary");
     if (glossaryEl) {
@@ -2014,7 +2078,8 @@ async function loadResearchGallery() {
       )
       .join("");
   } catch (e) {
-    console.warn("載入研究圖表失敗", e);
+    const container = document.getElementById("research-gallery");
+    if (container) showRetryError(container, e, loadResearchGallery);
   }
 }
 
@@ -2026,9 +2091,7 @@ async function loadExpertAnalytics() {
   ];
   const results = await Promise.all(targets.map(async ([url, key]) => {
     try {
-      const response = await fetch(url);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || `${url} 載入失敗`);
+      const data = await fetchJson(url);
       return [key, data];
     } catch (error) {
       console.warn(`載入專家分析 ${url} 失敗`, error);

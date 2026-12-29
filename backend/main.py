@@ -14,8 +14,8 @@ from backend.alert_rules import (
     apply_alert_rules,
 )
 from backend.cwa_weather import get_weather_bundle
+from backend.database import DatabaseUnavailable, query_all, query_one
 from backend.milk_slope_predictor import fit_and_forecast_slope
-from backend.milk_model_audit import analyze_milk_models
 from backend.simulation import SIMULATION_SCENARIOS, generate_simulation_forecast
 from backend.yield_residuals import (
     analyze_yield_residuals,
@@ -34,10 +34,11 @@ from backend.microclimate import (
 )
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import numpy as np
 import pandas as pd
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -56,7 +57,10 @@ def _path_from_env(name: str, default: Path) -> Path:
 
 DATA_DIR = _path_from_env("DATA_DIR", BASE_DIR / "data")
 MILK_DIR = _path_from_env("MILK_DIR", BASE_DIR / "output_milk")
-REPORT_DIR = _path_from_env("REPORT_DIR", MILK_DIR)
+PUBLIC_REPORT_DIR = (BASE_DIR / "public_reports").resolve()
+REPORT_DIR = _path_from_env("REPORT_DIR", PUBLIC_REPORT_DIR)
+if REPORT_DIR != PUBLIC_REPORT_DIR:
+  raise RuntimeError("REPORT_DIR 僅允許指向 public_reports/。")
 CHART_DIR = _path_from_env("CHART_DIR", BASE_DIR / "output_charts")
 FRONTEND_DIR = _path_from_env("FRONTEND_DIR", BASE_DIR / "frontend")
 DHI_FILE_NAMES = (
@@ -76,6 +80,29 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+class PublicJSONReports(StaticFiles):
+  async def get_response(self, path: str, scope):
+    if Path(path).suffix.casefold() != ".json":
+      raise StarletteHTTPException(
+          status_code=404,
+          detail="只提供核准公開的 JSON 報表。",
+      )
+    return await super().get_response(path, scope)
+
+
+@app.exception_handler(DatabaseUnavailable)
+async def database_unavailable_handler(_, exc: DatabaseUnavailable):
+  return JSONResponse(
+      status_code=503,
+      content={
+          "error": {
+              "code": "database_unavailable",
+              "message": str(exc),
+          },
+      },
+  )
 
 
 @app.get("/health", include_in_schema=False)
@@ -560,50 +587,130 @@ def get_yield_residuals():
   }
 
 
-@app.get("/api/milk-model-audit")
-def get_milk_model_audit():
-  dhi = load_dhi_records()
-  if dhi is None:
-    return {
-        "available": False,
-        "reason": (
-            "找不到兩份 DHI 活頁簿。請放入 data/dhi/，或設定 "
-            "DHI_2025_PATH 與 DHI_2026_PATH。"
-        ),
-        "comfort_threshold": "THI < 68",
-        "ampm_check_enabled": False,
-        "fit_status_distribution": {
-            "OK": 0, "WARN": 0, "FAIL": 0, "NA_NO_COMFORT": 0,
-        },
-        "fit_method_distribution": {
-            "wood_re_slope": 0, "quad_reml": 0, "fallback_parity": 0,
-        },
-        "fallback_reason_distribution": {
-            "none": 0, "missing_early_dim": 0, "wood_bounds": 0,
-            "insufficient_samples": 0,
-        },
-        "core_250d_coverage": {
-            "definition": "每頭牛於分析期間至少 250 個有效乳量紀錄日",
-            "core_cows": 0,
-            "total_cows": 0,
-            "cow_share": 0.0,
-            "core_records": 0,
-            "total_records": 0,
-            "record_share": 0.0,
-        },
-        "records": [],
-        "health_summary": [],
-        "comfort_rmse_top10": [],
-        "model_diff_rmse_top10": [],
-        "cross_parity_missing_early_cows": [],
-        "audit_todo": [],
-    }
-  _, panel, _ = load_datasets()
-  daily_heat = summarize_daily_heat(
-      load_barn_observations(DATA_DIR),
-      load_exposure_metrics(),
+@app.get("/api/audit/summary")
+def get_audit_summary():
+  summary = query_one(
+      """
+      SELECT comfort_threshold, quadratic_grouping, wood_curve,
+             wood_parameter_constraints, fit_status_thresholds,
+             core_250d_coverage, fit_status_distribution,
+             fit_method_distribution, fallback_reason_distribution,
+             health_summary, comfort_rmse_top10, model_diff_rmse_top10,
+             cross_parity_missing_early_cows
+      FROM audit_summary
+      WHERE key = %s
+      """,
+      ("latest",),
   )
-  return analyze_milk_models(panel, dhi, daily_heat)
+  if summary is None:
+    raise HTTPException(
+        status_code=503,
+        detail="資料庫尚無最新稽核摘要，請先執行離線 ETL。",
+  )
+  return {"available": True, **summary}
+
+
+@app.get("/api/audit/records")
+def get_audit_records(
+    cow_id: str | None = Query(default=None),
+    segment_id: str | None = Query(default=None),
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
+    core_only: bool = Query(default=False),
+    fit_status: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=50, ge=1, le=200),
+):
+  filters = []
+  params: list[Any] = []
+  if cow_id:
+    filters.append("r.cow_id = %s")
+    params.append(cow_id.strip())
+  if segment_id:
+    filters.append("r.segment_id = %s")
+    params.append(segment_id.strip())
+  if start_date:
+    filters.append("r.record_date >= %s")
+    params.append(start_date)
+  if end_date:
+    filters.append("r.record_date <= %s")
+    params.append(end_date)
+  if core_only:
+    filters.append("c.is_core_250d = TRUE")
+  if fit_status:
+    filters.append("r.fit_status = %s")
+    params.append(fit_status.strip())
+  where = f"WHERE {' AND '.join(filters)}" if filters else ""
+  count_row = query_one(
+      f"""
+      SELECT COUNT(*) AS total
+      FROM milk_model_records AS r
+      JOIN cows AS c ON c.cow_id = r.cow_id
+      {where}
+      """,
+      tuple(params),
+  )
+  total = count_row["total"] if count_row else 0
+  offset = (page - 1) * limit
+  items = query_all(
+      f"""
+      SELECT r.cow_id, r.record_date AS date, r.dim, r.parity,
+             r.segment_id, r.fit_status, r.fit_method, r.fallback_used,
+             r.fallback_reason,
+             r.d_wood_all_data AS pred_wood_all_data,
+             r.residual_wood_all_data, r.pred_wood_random_slope,
+             r.residual_wood_random_slope, r.dim_alignment_status,
+             r.model_group_id, r.is_outlier AS is_outlier_modeling,
+             r.daily_milk, r.thi_mean, r.pred_quad, r.residual_quad,
+             r.pred_wood, r.gap_days, r.outlier_reason, c.is_core_250d
+      FROM milk_model_records AS r
+      JOIN cows AS c ON c.cow_id = r.cow_id
+      {where}
+      ORDER BY r.record_date, r.cow_id, r.segment_id
+      LIMIT %s OFFSET %s
+      """,
+      (*params, limit, offset),
+  )
+  return {"items": items, "total": total, "page": page, "limit": limit}
+
+
+@app.get("/api/thi/step4")
+def get_thi_step4():
+  rows = query_all(
+      """
+      SELECT cohort, metric, lag_days, n, pearson_r, linear_slope,
+             r2_linear, exclusion_notes
+      FROM thi_step4_metrics
+      WHERE is_best_for_cohort = TRUE
+      ORDER BY cohort
+      """
+  )
+  best_correlations = {
+      row["cohort"]: {
+          key: row[key]
+          for key in (
+              "metric", "lag_days", "n", "pearson_r", "linear_slope",
+              "r2_linear",
+          )
+      }
+      for row in rows
+  }
+  expected_cohorts = {"legacy", "cleaned_all", "core_herd"}
+  if set(best_correlations) != expected_cohorts:
+    raise HTTPException(
+        status_code=503,
+        detail="資料庫尚無完整 Step 4 三組最佳關聯，請先執行離線 ETL。",
+    )
+  first_notes = rows[0].get("exclusion_notes") or {}
+  return {
+      "exploratory_only": True,
+      "best_correlations": best_correlations,
+      "exclusion_impact": {
+          key: value
+          for key, value in first_notes.items()
+          if key != "cohort"
+      },
+  }
 
 
 @app.get("/api/cow-audit/{cow_id}")
@@ -1220,7 +1327,7 @@ if FRONTEND_DIR.exists():
 
 if REPORT_DIR.exists():
   app.mount(
-      "/reports", StaticFiles(directory=str(REPORT_DIR)), name="reports"
+      "/reports", PublicJSONReports(directory=str(REPORT_DIR)), name="reports"
   )
 
 

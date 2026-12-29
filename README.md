@@ -33,20 +33,56 @@ uvicorn backend.main:app --host 0.0.0.0 --port "$PORT" --proxy-headers
 | `PORT` | 部署平台提供 | Uvicorn 監聽連接埠；不要在 Render 上自行固定。 |
 | `DATA_DIR` | 有預設值 `data/` | 牛舍逐時 XLSX、`weather_xinyi/` CWA 月檔；可設為部署環境掛載的絕對路徑。 |
 | `MILK_DIR` | 有預設值 `output_milk/` | 至少須有 `milk_daily_herd.csv`；個體檢視另需 `milk_panel_individual.csv`，摘要可用 `summary_for_demo.json`。 |
-| `REPORT_DIR` | 程式預設為 `MILK_DIR`；Render Blueprint 設為 `public_reports/` | 唯讀掛載到 `/reports/`；只放入已核准公開的報表。 |
+| `REPORT_DIR` | 固定為 `public_reports/`；Render Blueprint 同值 | 唯讀掛載到 `/reports/`，僅允許讀取 JSON；不得改指向私有資料目錄。 |
 | `CHART_DIR` | 有預設值 `output_charts/` | 研究圖表的唯讀 `/charts/` 來源目錄。 |
 | `FRONTEND_DIR` | 有預設值 `frontend/` | `index.html`、`app.js`、`styles.css` 及其他前端資產。 |
+| `DATABASE_URL` | PostgreSQL 必要 | 只從環境變數讀取；Render Postgres、Supabase、Neon 均可使用 `postgresql://...`。依服務商要求在連線字串加 `?sslmode=require`。 |
 | `DHI_2025_PATH`、`DHI_2026_PATH` | 有 DHI 模型時需成對設定 | 兩份 DHI Excel 的完整路徑；未設定時，程式依序搜尋 `$DATA_DIR/dhi/` 與使用者 `Downloads/`。 |
 | `CWA_API_KEY` | 選用 | CWA 即時觀測／預報授權碼；只在部署平台的 Secret 設定，不要提交到版本庫。 |
 | `CWA_FORECAST_LOCATION` | 選用 | CWA 預報縣市名稱；只有無法從測站資料辨識縣市時才需指定。 |
 | `CORS_ALLOWED_ORIGINS` | 選用，預設空白 | 僅在前端與 API 使用不同來源時設定，以逗號分隔完整來源（scheme、host、必要時含 port）；同源部署不需啟用跨來源存取。 |
 
-相對資料路徑以專案根目錄為基準。若將資料放在平台磁碟或其他掛載路徑，請把 `DATA_DIR`、`MILK_DIR`、`REPORT_DIR` 與 DHI 路徑設定成該環境中的絕對路徑；Render 免費方案的檔案系統不適合作為持久化上傳磁碟。
+相對資料路徑以專案根目錄為基準。Render 免費方案的檔案系統不適合作為持久化上傳磁碟。
+
+### PostgreSQL、離線 ETL 與唯讀 API
+
+線上 `/api/audit/summary`、`/api/audit/records`、`/api/thi/step4` 只查 PostgreSQL，不即時解析 DHI Excel，也不回傳全量 records。ETL 在受控的本機環境讀取 `public_reports/thi_step4_latest.json`、Step 4 CSV 與本機 audit JSON（預設 `/tmp/audit_body.json`）；若沒有 audit JSON，則讀取 `output_milk/milk_model_predictions.csv` 和同目錄的稽核摘要 CSV。所有非有限數值會轉為 SQL `NULL`／JSON `null`，寫入以單一交易和 `ON CONFLICT` 安全重跑。
+
+本次資料庫 schema 僅涵蓋上述 audit 與 Step 4 API；其他既有 API（例如 `/api/yield-residuals`、歷史乳量查詢）仍有原本的私有 `DATA_DIR`／`MILK_DIR` 檔案依賴，且部分分析路徑會在收到請求時才讀取 DHI。若 Render 仍要提供這些舊功能，需另外配置不在 Git 工作樹中的私有資料掛載；不得把資料複製進 `/reports/` 或提交到版本庫。
+
+先複製 `.env.example` 為 `.env`，並填入資料庫連線字串；不要把 `.env` 或真實連線字串提交到版本庫。從專案根目錄依序執行：
+
+```sh
+set -a
+. ./.env
+set +a
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/schema.sql
+.venv-2/bin/python scripts/etl_to_postgres.py --dry-run
+.venv-2/bin/python scripts/etl_to_postgres.py
+```
+
+若稽核 JSON 不在預設位置，可指定來源，例如：
+
+```sh
+.venv-2/bin/python scripts/etl_to_postgres.py --audit-json /path/to/audit_body.json --dry-run
+```
+
+部署完成且 ETL 匯入資料後，可驗證新 API 及報表端點（PUT 應回 HTTP 405）：
+
+```sh
+curl -i https://dairy-milk-slope-dashboard.onrender.com/health
+curl -i https://dairy-milk-slope-dashboard.onrender.com/api/audit/summary
+curl -i 'https://dairy-milk-slope-dashboard.onrender.com/api/audit/records?cow_id=11232&page=1&limit=50'
+curl -i https://dairy-milk-slope-dashboard.onrender.com/api/thi/step4
+curl -i -X PUT https://dairy-milk-slope-dashboard.onrender.com/reports/test.json
+```
+
+`output_milk/`、`output_charts/` 與 `data/dhi/` 已加入忽略規則；已追蹤的檔案從 Git 索引取消追蹤但保留在本機。`/reports/` 只服務 `public_reports/` 下的 JSON，`PUT`／其他寫入方法不開放。
 
 ### 公開部署前人工檢查
 
 1. **脫敏與授權**：確認個體牛號、日期、產乳量、DHI 與任何可回推牧場身分的欄位都已獲准公開或適當去識別化；前端 API 本身也會回傳個體資料，不能只檢查靜態報表。
-2. **報表可見範圍**：`REPORT_DIR` 底下的每個檔案都可由任何訪客透過 `/reports/<檔名>` 讀取。Render Blueprint 使用空的 `public_reports/`；程式未設定 `REPORT_DIR` 時則會回退到完整 `output_milk/`，可能含逐牛明細。只複製逐檔審核核准的報表，確認不含原始資料、DHI 活頁簿或秘密。
+2. **報表可見範圍**：`/reports/` 僅服務 `public_reports/` 的 JSON 檔；僅放入逐檔審核核准的公開報表，確認內容不含原始資料或秘密。
 3. **檔案體積**：檢查 Git 部署內容及各資料目錄總量是否符合平台建置、儲存與請求限制；不要把大型或敏感原始活頁簿直接提交到公開版本庫。
 4. **Secret 與 API**：在平台設定 CWA 金鑰及私有檔案路徑；檢查 `/api/*` 的回應及 `/reports/*` 實際可讀檔案，不要假設 CORS 是存取控制或身份驗證。
 5. **冷啟動**：免費方案閒置後可能休眠；首次 HTTPS 請求（包含首頁或 API）可能需等待服務喚醒。展示前可先手動開啟部署網址的 `/health` 暖機；這不會保證免費服務持續常駐。
@@ -133,7 +169,9 @@ GET /api/simulation/forecast?source=simulation&scenario=all&days=7&seed=42
 - `/api/overview-summary`：核心一初始顯示所需的日期範圍與微氣候摘要，不載入歷史明細列。
 - `/api/heat-metrics`：每日與跨日夜間 THI 指標。
 - `/api/yield-residuals`：DHI 對齊、舒適期 LMM、期望乳量／殘差及各 THI 指標 L0–L7 關聯、樣本數與關聯摘要。
-- `/api/milk-model-audit`：Step 2 純化舒適期訓練、分段 Quadratic LMM、Wood 曲線及逐牛／分段健檢。
+- `/api/audit/summary`：從 PostgreSQL 讀取 Step 3 稽核卡片、狀態分布與摘要排行。
+- `/api/audit/records`：從 PostgreSQL 讀取篩選／分頁的逐牛模型紀錄；`limit` 最大 200。
+- `/api/thi/step4`：回傳 legacy、cleaned_all、core_herd 三組最佳 Lag 和排除影響，並標示 `exploratory_only: true`。
 - `/api/microclimate-comparison`：CWA 月檔與舍內資料的 ΔTemp、ΔRH、ΔTHI 日內曲線。
 - `/api/session-analysis`：AM/PM 資料結構、日期層級配對點及迴歸統計。
 - `/api/weather`、`/api/forecast`：CWA 天氣狀態與既有 1–7 日全群斜率趨勢模型；預測端點不接受外站資料、不回傳天氣對照權重，前端不呈現全群平均乳量曲線。
@@ -165,7 +203,7 @@ Wood 曲線以 NumPy 對數線性最小平方估計，檢查正參數與 30–10
 
 ### Step 3 前後端雙曲線與二維稽核
 
-專家模式的 Step 3 區塊呼叫 `/api/milk-model-audit`，提供 `pred_quad`／`pred_wood` 疊圖、乳量殘差副軸、舒適／熱緊迫 THI 色帶、分段線及建模排除點。可依牛號、segment、日期與 250 天核心牛群篩選，並匯出舒適期 RMSE 前十、模型差異前十、跨胎次／早期資料代表牛及異常待查清單的 CSV 或 JSON。
+Step 3 卡片和分布由 `/api/audit/summary` 載入；個體紀錄由 `/api/audit/records` 依牛號、segment、日期、核心牛群、fit_status 篩選並分頁，避免首載傳輸完整明細。圖表使用目前頁面的記錄，排行仍可匯出 CSV 或 JSON。
 
 `fit_status` 獨立表示模型擬合稽核：`OK`、`WARN`、`FAIL` 或無舒適期樣本的 `NA_NO_COMFORT`；`fit_method`、`fallback_used`、`fallback_reason` 則說明曲線來源及退回原因。核心牛群定義為分析期間至少 250 個有效乳量紀錄日，並不要求同一 segment 連續滿 250 天。燈號僅代表模型擬合與稽核情形，不是牛隻健康診斷；AM/PM 班次錯置檢核維持停用。API 輸出會將缺值序列化為 `null`，不允許 `NaN` 或無限值。
 

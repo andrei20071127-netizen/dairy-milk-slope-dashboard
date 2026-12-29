@@ -4,3 +4,9 @@ __pycache__/
 .DS_Store
 ~$*
 backend/.cache/
+.env
+.env.*
+!.env.example
+data/dhi/
+output_milk/
+output_charts/

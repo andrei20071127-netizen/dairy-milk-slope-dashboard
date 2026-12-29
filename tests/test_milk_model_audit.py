@@ -1,6 +1,5 @@
 import json
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -11,7 +10,6 @@ from backend.milk_model_audit import (
     analyze_milk_models,
     classify_fit_status,
 )
-from backend.main import get_milk_model_audit
 
 
 def _rising_model_inputs():
@@ -152,14 +150,7 @@ class MilkModelAuditTests(unittest.TestCase):
 
     panel = pd.DataFrame(panel_rows)
     dhi = pd.DataFrame(dhi_rows)
-    with (
-        patch("backend.main.load_dhi_records", return_value=dhi),
-        patch("backend.main.load_datasets", return_value=(None, panel, None)),
-        patch("backend.main.load_barn_observations", return_value=pd.DataFrame()),
-        patch("backend.main.load_exposure_metrics", return_value=pd.DataFrame()),
-        patch("backend.main.summarize_daily_heat", return_value=heat),
-    ):
-      result = get_milk_model_audit()
+    result = analyze_milk_models(panel, dhi, heat)
 
     self.assertTrue(all(
         row["fit_status"] == "NA_NO_COMFORT"
@@ -172,16 +163,6 @@ class MilkModelAuditTests(unittest.TestCase):
     self.assertEqual(result["core_250d_coverage"]["record_share"], 1.0)
     self.assertIn("fit_status_distribution", result)
     self.assertIn("fallback_reason_distribution", result)
-    json.dumps(result, allow_nan=False)
-
-  def test_api_without_dhi_keeps_a_stable_strict_json_shape(self):
-    with patch("backend.main.load_dhi_records", return_value=None):
-      result = get_milk_model_audit()
-
-    self.assertFalse(result["available"])
-    self.assertIn("fit_status_distribution", result)
-    self.assertIn("fit_method_distribution", result)
-    self.assertIn("core_250d_coverage", result)
     json.dumps(result, allow_nan=False)
 
   def test_model_outputs_have_no_infinite_values(self):
