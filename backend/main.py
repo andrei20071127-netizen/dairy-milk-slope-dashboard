@@ -15,6 +15,7 @@ from backend.alert_rules import (
 )
 from backend.cwa_weather import get_weather_bundle
 from backend.milk_slope_predictor import fit_and_forecast_slope
+from backend.milk_model_audit import analyze_milk_models
 from backend.simulation import SIMULATION_SCENARIOS, generate_simulation_forecast
 from backend.yield_residuals import (
     analyze_yield_residuals,
@@ -39,22 +40,47 @@ import numpy as np
 import pandas as pd
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
-MILK_DIR = BASE_DIR / "output_milk"
-CHART_DIR = BASE_DIR / "output_charts"
-FRONTEND_DIR = BASE_DIR / "frontend"
+
+
+def _resolve_configured_path(value: str | Path) -> Path:
+  path = Path(value).expanduser()
+  if not path.is_absolute():
+    path = BASE_DIR / path
+  return path.resolve()
+
+
+def _path_from_env(name: str, default: Path) -> Path:
+  value = os.environ.get(name)
+  return _resolve_configured_path(value) if value and value.strip() else default
+
+
+DATA_DIR = _path_from_env("DATA_DIR", BASE_DIR / "data")
+MILK_DIR = _path_from_env("MILK_DIR", BASE_DIR / "output_milk")
+REPORT_DIR = _path_from_env("REPORT_DIR", MILK_DIR)
+CHART_DIR = _path_from_env("CHART_DIR", BASE_DIR / "output_charts")
+FRONTEND_DIR = _path_from_env("FRONTEND_DIR", BASE_DIR / "frontend")
 DHI_FILE_NAMES = (
     "台大 DHI2025-1002.xlsx",
     "台大DHI2026(01-09)-1002.xlsx",
 )
+CORS_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+]
 
 app = FastAPI(title="牛群乳量與微氣候分析平台", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/health", include_in_schema=False)
+def health_check():
+  return {"status": "ok"}
 
 
 def classify_season(month: int) -> str:
@@ -140,7 +166,11 @@ def load_dhi_records() -> pd.DataFrame | None:
   if any(configured_paths):
     if not all(configured_paths):
       return None
-    paths = [Path(path).expanduser() for path in configured_paths]
+    paths = [
+        _resolve_configured_path(path)
+        for path in configured_paths
+        if path is not None
+    ]
   else:
     candidates = [
         [DATA_DIR / "dhi" / name for name in DHI_FILE_NAMES],
@@ -528,6 +558,52 @@ def get_yield_residuals():
       "end": ANALYSIS_END.strftime("%Y-%m-%d"),
       },
   }
+
+
+@app.get("/api/milk-model-audit")
+def get_milk_model_audit():
+  dhi = load_dhi_records()
+  if dhi is None:
+    return {
+        "available": False,
+        "reason": (
+            "找不到兩份 DHI 活頁簿。請放入 data/dhi/，或設定 "
+            "DHI_2025_PATH 與 DHI_2026_PATH。"
+        ),
+        "comfort_threshold": "THI < 68",
+        "ampm_check_enabled": False,
+        "fit_status_distribution": {
+            "OK": 0, "WARN": 0, "FAIL": 0, "NA_NO_COMFORT": 0,
+        },
+        "fit_method_distribution": {
+            "wood_re_slope": 0, "quad_reml": 0, "fallback_parity": 0,
+        },
+        "fallback_reason_distribution": {
+            "none": 0, "missing_early_dim": 0, "wood_bounds": 0,
+            "insufficient_samples": 0,
+        },
+        "core_250d_coverage": {
+            "definition": "每頭牛於分析期間至少 250 個有效乳量紀錄日",
+            "core_cows": 0,
+            "total_cows": 0,
+            "cow_share": 0.0,
+            "core_records": 0,
+            "total_records": 0,
+            "record_share": 0.0,
+        },
+        "records": [],
+        "health_summary": [],
+        "comfort_rmse_top10": [],
+        "model_diff_rmse_top10": [],
+        "cross_parity_missing_early_cows": [],
+        "audit_todo": [],
+    }
+  _, panel, _ = load_datasets()
+  daily_heat = summarize_daily_heat(
+      load_barn_observations(DATA_DIR),
+      load_exposure_metrics(),
+  )
+  return analyze_milk_models(panel, dhi, daily_heat)
 
 
 @app.get("/api/cow-audit/{cow_id}")
@@ -1142,6 +1218,11 @@ if FRONTEND_DIR.exists():
       "/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static"
   )
 
+if REPORT_DIR.exists():
+  app.mount(
+      "/reports", StaticFiles(directory=str(REPORT_DIR)), name="reports"
+  )
+
 
 @app.get("/api/research-gallery")
 def get_research_gallery():
@@ -1482,12 +1563,6 @@ def get_research_chart(filename: str):
   if not chart_path.is_file():
     raise HTTPException(status_code=404, detail="找不到圖表")
   return FileResponse(str(chart_path), media_type="image/png")
-
-if FRONTEND_DIR.exists():
-  app.mount(
-      "/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static"
-  )
-
 
 @app.get("/")
 def serve_index():

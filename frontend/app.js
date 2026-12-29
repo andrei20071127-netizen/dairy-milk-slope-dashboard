@@ -10,6 +10,7 @@ let yieldResidualSensitivityChart = null;
 let inspectChart = null;
 let barnDiurnalChart = null;
 let forecastCoefficientChart = null;
+let milkModelAuditChart = null;
 let sessionModelCharts = { PM: null, AM: null };
 let yieldResidualAssociationCharts = [];
 let operationsData = { priority_cows: [] };
@@ -26,6 +27,7 @@ let forecastRequestId = 0;
 let latestSimulationData = null;
 let simulationRequestId = 0;
 let yieldResidualData = null;
+let milkModelAuditData = null;
 let expandedSimulationCowIds = new Set();
 
 function switchPage(pageId, btnEl) {
@@ -40,7 +42,10 @@ function switchPage(pageId, btnEl) {
       if (!latestForecastData) executeForecast();
       if (!latestSimulationData) loadSimulationForecast();
     }
-    if (pageId === "page-expert" && !yieldResidualData) loadYieldResiduals();
+    if (pageId === "page-expert") {
+      if (!yieldResidualData) loadYieldResiduals();
+      if (!milkModelAuditData) loadMilkModelAudit();
+    }
   }, 50);
 }
 
@@ -55,6 +60,7 @@ function resizeCharts() {
     inspectChart,
     barnDiurnalChart,
     forecastCoefficientChart,
+    milkModelAuditChart,
     ...yieldResidualAssociationCharts,
     ...Object.values(sessionModelCharts),
   ].forEach((chart) => chart?.resize());
@@ -1408,6 +1414,275 @@ async function loadYieldResiduals() {
     note.textContent = `LMM 乳量殘差載入失敗：${error.message}`;
     showError(`DHI／LMM 分析載入失敗：${error.message}`);
   }
+}
+
+async function loadMilkModelAudit() {
+  const note = document.getElementById("milk-model-audit-note");
+  note.textContent = "正在載入分段模型健檢與稽核資料…";
+  try {
+    milkModelAuditData = await fetchJson("/api/milk-model-audit");
+    renderMilkModelAudit();
+  } catch (error) {
+    note.textContent = `模型稽核資料載入失敗：${error.message}`;
+    showError(`模型稽核資料載入失敗：${error.message}`);
+  }
+}
+
+function renderMilkModelAudit() {
+  if (!milkModelAuditData) return;
+  const data = milkModelAuditData;
+  const note = document.getElementById("milk-model-audit-note");
+  const records = data.records || [];
+  if (!data.available) {
+    note.textContent = data.reason || "目前沒有可用的模型稽核資料。";
+    return;
+  }
+  note.textContent =
+    `Quadratic 分段基線與 Wood 曲線並行；舒適期定義 ${data.comfort_threshold}。` +
+    ` fit_status 評估擬合狀態，fit_method／Fallback 僅說明基線來源。`;
+
+  const coverage = data.core_250d_coverage || {};
+  const kpiItems = [
+    ["250 天核心牛隻", `${coverage.core_cows ?? 0} / ${coverage.total_cows ?? 0} 頭`],
+    ["核心牛群紀錄涵蓋", `${coverage.core_records ?? 0} / ${coverage.total_records ?? 0} 筆（${coverage.record_share == null ? "—" : `${(coverage.record_share * 100).toFixed(1)}%`}）`],
+    ["AM/PM 錯置檢核", data.ampm_check_enabled ? "已啟用" : "停用"],
+  ];
+  document.getElementById("milk-model-audit-kpis").innerHTML = kpiItems.map(([label, value]) =>
+    `<div class="kpi-item"><div class="kpi-label">${escapeHtml(label)}</div><div class="kpi-val">${escapeHtml(value)}</div></div>`
+  ).join("");
+
+  const renderCounts = (id, counts) => {
+    document.getElementById(id).innerHTML = Object.entries(counts || {})
+      .map(([label, count]) =>
+        `<span class="audit-count"><strong>${escapeHtml(label)}</strong><span>${escapeHtml(count)}</span></span>`
+      ).join("") || '<span class="muted-text">無資料</span>';
+  };
+  renderCounts("milk-fit-status-distribution", data.fit_status_distribution);
+  renderCounts("milk-fit-method-distribution", data.fit_method_distribution);
+  renderCounts("milk-fallback-reason-distribution", data.fallback_reason_distribution);
+
+  const health = data.health_summary || [];
+  renderMilkAuditTable("milk-fit-fail-list", health.filter((row) =>
+    row.fit_status === "FAIL"
+  ), ["cow_id", "segment_id", "fit_method", "fallback_reason", "comfort_mean_residual"]);
+  renderMilkAuditTable(
+    "milk-audit-rmse-ranking",
+    data.comfort_rmse_top10 || [],
+    ["cow_id", "segment_id", "comfort_rmse", "comfort_r2", "fit_status"]
+  );
+  renderMilkAuditTable(
+    "milk-audit-diff-ranking",
+    data.model_diff_rmse_top10 || [],
+    ["cow_id", "segment_id", "model_diff_rmse", "fit_method", "fallback_used"]
+  );
+  renderMilkAuditTable(
+    "milk-audit-cross-parity",
+    data.cross_parity_missing_early_cows || [],
+    ["cow_id", "parities", "segment_count", "crosses_parity", "missing_early_ramp_segments"]
+  );
+  renderMilkAuditTable(
+    "milk-audit-todo",
+    data.audit_todo || [],
+    ["date", "cow_id", "segment_id", "outlier_reason", "fit_status", "fallback_reason"],
+    100
+  );
+
+  const cowSelect = document.getElementById("milk-audit-cow");
+  const oldCow = cowSelect.value;
+  const cowIds = [...new Set(records.map((row) => String(row.cow_id)).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b));
+  cowSelect.innerHTML = [
+    ...cowIds.map((cowId) =>
+      `<option value="${escapeHtml(cowId)}">牛號 ${escapeHtml(cowId)}</option>`
+    ),
+  ].join("");
+  cowSelect.value = cowIds.includes(oldCow) ? oldCow : cowIds[0] || "";
+  updateMilkAuditSegments();
+  drawMilkModelAuditChart();
+}
+
+function updateMilkAuditSegments() {
+  const cowId = document.getElementById("milk-audit-cow").value;
+  const segmentSelect = document.getElementById("milk-audit-segment");
+  const oldSegment = segmentSelect.value;
+  const records = milkModelAuditData?.records || [];
+  const segments = [...new Set(records
+    .filter((row) => String(row.cow_id) === cowId)
+    .map((row) => String(row.segment_id))
+    .filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  segmentSelect.innerHTML = [
+    '<option value="all">全部分段</option>',
+    ...segments.map((segment) =>
+      `<option value="${escapeHtml(segment)}">${escapeHtml(segment)}</option>`
+    ),
+  ].join("");
+  segmentSelect.value = segments.includes(oldSegment) ? oldSegment : "all";
+}
+
+function drawMilkModelAuditChart() {
+  const data = milkModelAuditData;
+  if (!data) return;
+  updateMilkAuditSegments();
+  const cowId = document.getElementById("milk-audit-cow").value;
+  const segment = document.getElementById("milk-audit-segment").value;
+  const startDate = document.getElementById("milk-audit-date-start").value;
+  const endDate = document.getElementById("milk-audit-date-end").value;
+  const coreOnly = document.getElementById("milk-audit-core").value === "core";
+  const plotted = (data.records || []).filter((row) =>
+    String(row.cow_id) === cowId &&
+    (segment === "all" || String(row.segment_id) === segment) &&
+    (!startDate || row.date >= startDate) &&
+    (!endDate || row.date <= endDate) &&
+    (!coreOnly || row.is_core_250d)
+  ).sort((a, b) =>
+    String(a.cow_id).localeCompare(String(b.cow_id)) ||
+    String(a.segment_id).localeCompare(String(b.segment_id), undefined, { numeric: true }) ||
+    String(a.date).localeCompare(String(b.date))
+  );
+  const chartElement = document.getElementById("milk-model-audit-chart");
+  if (!milkModelAuditChart) milkModelAuditChart = echarts.init(chartElement);
+  if (!plotted.length) {
+    milkModelAuditChart.clear();
+    chartElement.setAttribute("aria-label", "目前篩選條件沒有模型紀錄");
+    return;
+  }
+  const dates = plotted.map((row) => row.date);
+  const intervals = (predicate, color, label) => {
+    const found = [];
+    for (let index = 0; index < plotted.length;) {
+      if (!predicate(plotted[index])) {
+        index += 1;
+        continue;
+      }
+      const first = index;
+      while (index + 1 < plotted.length && predicate(plotted[index + 1])) index += 1;
+      found.push([{
+        xAxis: dates[first],
+        name: label,
+        itemStyle: { color },
+        label: { show: true, formatter: label, color: "#475569", fontSize: 10 },
+      }, { xAxis: dates[index] }]);
+      index += 1;
+    }
+    return found;
+  };
+  const backgroundAreas = [
+    ...intervals((row) => Number(row.thi_mean) < 68, "rgba(34, 197, 94, 0.10)", "舒適 THI<68"),
+    ...intervals((row) => Number(row.thi_mean) >= 78, "rgba(239, 68, 68, 0.10)", "熱緊迫 THI≥78"),
+  ];
+  const gaps = plotted.filter((row) => Number(row.gap_days) >= 7)
+    .map((row) => ({ xAxis: row.date, name: `分段 ${row.segment_id}` }));
+  const recordByDate = new Map(plotted.map((row) => [row.date, row]));
+  milkModelAuditChart.setOption({
+    animation: false,
+    tooltip: {
+      trigger: "axis",
+      formatter: (params) => {
+        const row = recordByDate.get(String(params?.[0]?.axisValue));
+        if (!row) return "";
+        const values = params.map((item) =>
+          `${item.marker}${escapeHtml(item.seriesName)}：${item.value?.[1] ?? item.value ?? "—"}`
+        ).join("<br>");
+        return `${escapeHtml(row.date)}｜牛號 ${escapeHtml(row.cow_id)}｜Segment ${escapeHtml(row.segment_id)}` +
+          `<br>${values}<br>outlier_reason：${escapeHtml(row.outlier_reason || "—")}` +
+          `<br>fit_status：${escapeHtml(row.fit_status || "—")}｜fit_method：${escapeHtml(row.fit_method || "—")}` +
+          `<br>fallback_used：${escapeHtml(row.fallback_used)}｜fallback_reason：${escapeHtml(row.fallback_reason || "—")}`;
+      },
+    },
+    legend: { data: ["實際乳量", "pred_quad", "pred_wood", "殘差", "建模排除點"] },
+    grid: { left: 64, right: 64, top: 48, bottom: 74 },
+    dataZoom: [{ type: "inside" }, { type: "slider" }],
+    xAxis: { type: "category", data: dates, axisLabel: { hideOverlap: true } },
+    yAxis: [
+      { type: "value", name: "乳量 (kg)", scale: true },
+      { type: "value", name: "殘差 (kg)", scale: true },
+    ],
+    series: [
+      {
+        name: "實際乳量", type: "line", connectNulls: false, showSymbol: false,
+        data: plotted.map((row) => row.daily_milk),
+        lineStyle: { color: "#2563eb", width: 2 },
+        markArea: { silent: true, data: backgroundAreas },
+        markLine: {
+          silent: true, symbol: ["none", "none"], lineStyle: { color: "#dc2626", type: "dashed" },
+          data: gaps,
+        },
+      },
+      {
+        name: "pred_quad", type: "line", connectNulls: false, showSymbol: false,
+        data: plotted.map((row) => row.pred_quad),
+        lineStyle: { color: "#16a34a", type: "dashed", width: 2 },
+      },
+      {
+        name: "pred_wood", type: "line", connectNulls: false, showSymbol: false,
+        data: plotted.map((row) => row.pred_wood),
+        lineStyle: { color: "#c2410c", width: 2 },
+      },
+      {
+        name: "殘差", type: "line", yAxisIndex: 1, connectNulls: false,
+        showSymbol: false, data: plotted.map((row) => row.residual_quad),
+        lineStyle: { color: "#eab308", width: 1.5 },
+        markLine: { silent: true, symbol: ["none", "none"], data: [{ yAxis: 0 }] },
+      },
+      {
+        name: "建模排除點", type: "scatter",
+        data: plotted.flatMap((row) => row.is_outlier_modeling
+          ? [[row.date, row.daily_milk]] : []),
+        symbol: "circle", symbolSize: 9,
+        itemStyle: { color: "#fff", borderColor: "#dc2626", borderWidth: 2 },
+      },
+    ],
+  }, { notMerge: true });
+}
+
+function renderMilkAuditTable(containerId, rows, columns, limit = 30) {
+  const container = document.getElementById(containerId);
+  if (!rows?.length) {
+    container.innerHTML = '<p class="muted-text">無符合資料</p>';
+    return;
+  }
+  const shown = rows.slice(0, limit);
+  container.innerHTML = `<table><thead><tr>${columns.map((key) =>
+    `<th>${escapeHtml(key)}</th>`
+  ).join("")}</tr></thead><tbody>${shown.map((row) =>
+    `<tr>${columns.map((key) =>
+      `<td>${escapeHtml(Array.isArray(row[key]) ? row[key].join(", ") : row[key] ?? "—")}</td>`
+    ).join("")}</tr>`
+  ).join("")}</tbody></table>` +
+    (rows.length > limit ? `<p class="muted-text">顯示前 ${limit} 筆；完整資料可由上方匯出。</p>` : "");
+}
+
+function exportMilkModelAudit(format) {
+  const key = document.getElementById("milk-audit-export-dataset").value;
+  const rows = milkModelAuditData?.[key] || [];
+  const content = format === "json"
+    ? JSON.stringify(rows, null, 2)
+    : `\uFEFF${toCsv(rows)}`;
+  const blob = new Blob([content], {
+    type: format === "json" ? "application/json;charset=utf-8" : "text/csv;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${key}.${format}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function toCsv(rows) {
+  if (!rows.length) return "";
+  const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  const cell = (value) => {
+    const text = Array.isArray(value) ? value.join("|") :
+      value && typeof value === "object" ? JSON.stringify(value) : String(value ?? "");
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+  return [columns.map(cell).join(","), ...rows.map((row) =>
+    columns.map((column) => cell(row[column])).join(",")
+  )].join("\r\n");
 }
 
 function renderYieldResiduals() {

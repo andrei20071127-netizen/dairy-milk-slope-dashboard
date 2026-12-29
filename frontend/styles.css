@@ -475,6 +475,58 @@ td small { color: var(--muted); }
 .inline-picker { font-weight: 600; font-size: 0.9rem; display: flex; align-items: center; gap: 8px; }
 .inline-picker input { padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; }
 
+.audit-overview-grid,
+.audit-rank-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  margin: 14px 0;
+}
+.audit-overview-grid > section,
+.audit-rank-grid > section {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fbfdfb;
+}
+.audit-overview-grid h3,
+.audit-rank-grid h4 { margin-top: 0; color: var(--primary); }
+.audit-count-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.audit-count {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 145px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #edf4ef;
+  font-size: 0.86rem;
+}
+.audit-count strong { overflow-wrap: anywhere; }
+.audit-filter-row,
+.audit-export-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 16px 0;
+}
+.audit-filter-row select,
+.audit-export-row select {
+  min-width: 125px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.audit-filter-row input { max-width: 160px; }
+#milk-fit-fail-list table tbody tr { background: #fff1f0; }
+#milk-audit-todo { max-height: 360px; overflow: auto; }
+
 /* 專家圖表解析牆 */
 .gallery-grid {
   display: grid;

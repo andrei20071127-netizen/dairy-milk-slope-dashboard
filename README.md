@@ -8,7 +8,7 @@
 sh start.sh
 ```
 
-若 8000 已被占用，腳本會明確停止並提示，不會終止其他程序。服務啟動後開啟 `http://127.0.0.1:8000/`。
+預設監聽所有介面、使用連接埠 8000；若 8000 已被占用，腳本會明確停止並提示，不會終止其他程序。瀏覽器請使用本機可連線的位址與連接埠 8000。
 
 若需使用 CWA Open Data 即時觀測與預報，先在啟動終端設定 API 授權碼及預報鄉鎮：
 
@@ -17,6 +17,39 @@ export CWA_API_KEY="你的 CWA Open Data 授權碼"
 export CWA_FORECAST_LOCATION="臺北市"
 sh start.sh
 ```
+
+## 雲端部署（單一 HTTPS 網址）
+
+專案提供 Render Blueprint [render.yaml](./render.yaml)，用同一個 Python/FastAPI 服務提供首頁、`/static/*` 前端資產、API 與唯讀 `/reports/*` 報表。Render 會提供 HTTPS 與 `PORT`；健康檢查使用 `/health`。等效啟動命令如下：
+
+```sh
+uvicorn backend.main:app --host 0.0.0.0 --port "$PORT" --proxy-headers
+```
+
+### 環境變數與資料路徑
+
+| 環境變數 | 必要性／預設 | 雲端路徑與用途 |
+|---|---|---|
+| `PORT` | 部署平台提供 | Uvicorn 監聽連接埠；不要在 Render 上自行固定。 |
+| `DATA_DIR` | 有預設值 `data/` | 牛舍逐時 XLSX、`weather_xinyi/` CWA 月檔；可設為部署環境掛載的絕對路徑。 |
+| `MILK_DIR` | 有預設值 `output_milk/` | 至少須有 `milk_daily_herd.csv`；個體檢視另需 `milk_panel_individual.csv`，摘要可用 `summary_for_demo.json`。 |
+| `REPORT_DIR` | 程式預設為 `MILK_DIR`；Render Blueprint 設為 `public_reports/` | 唯讀掛載到 `/reports/`；只放入已核准公開的報表。 |
+| `CHART_DIR` | 有預設值 `output_charts/` | 研究圖表的唯讀 `/charts/` 來源目錄。 |
+| `FRONTEND_DIR` | 有預設值 `frontend/` | `index.html`、`app.js`、`styles.css` 及其他前端資產。 |
+| `DHI_2025_PATH`、`DHI_2026_PATH` | 有 DHI 模型時需成對設定 | 兩份 DHI Excel 的完整路徑；未設定時，程式依序搜尋 `$DATA_DIR/dhi/` 與使用者 `Downloads/`。 |
+| `CWA_API_KEY` | 選用 | CWA 即時觀測／預報授權碼；只在部署平台的 Secret 設定，不要提交到版本庫。 |
+| `CWA_FORECAST_LOCATION` | 選用 | CWA 預報縣市名稱；只有無法從測站資料辨識縣市時才需指定。 |
+| `CORS_ALLOWED_ORIGINS` | 選用，預設空白 | 僅在前端與 API 使用不同來源時設定，以逗號分隔完整來源（scheme、host、必要時含 port）；同源部署不需啟用跨來源存取。 |
+
+相對資料路徑以專案根目錄為基準。若將資料放在平台磁碟或其他掛載路徑，請把 `DATA_DIR`、`MILK_DIR`、`REPORT_DIR` 與 DHI 路徑設定成該環境中的絕對路徑；Render 免費方案的檔案系統不適合作為持久化上傳磁碟。
+
+### 公開部署前人工檢查
+
+1. **脫敏與授權**：確認個體牛號、日期、產乳量、DHI 與任何可回推牧場身分的欄位都已獲准公開或適當去識別化；前端 API 本身也會回傳個體資料，不能只檢查靜態報表。
+2. **報表可見範圍**：`REPORT_DIR` 底下的每個檔案都可由任何訪客透過 `/reports/<檔名>` 讀取。Render Blueprint 使用空的 `public_reports/`；程式未設定 `REPORT_DIR` 時則會回退到完整 `output_milk/`，可能含逐牛明細。只複製逐檔審核核准的報表，確認不含原始資料、DHI 活頁簿或秘密。
+3. **檔案體積**：檢查 Git 部署內容及各資料目錄總量是否符合平台建置、儲存與請求限制；不要把大型或敏感原始活頁簿直接提交到公開版本庫。
+4. **Secret 與 API**：在平台設定 CWA 金鑰及私有檔案路徑；檢查 `/api/*` 的回應及 `/reports/*` 實際可讀檔案，不要假設 CORS 是存取控制或身份驗證。
+5. **冷啟動**：免費方案閒置後可能休眠；首次 HTTPS 請求（包含首頁或 API）可能需等待服務喚醒。展示前可先手動開啟部署網址的 `/health` 暖機；這不會保證免費服務持續常駐。
 
 ## 前端分頁操作
 
@@ -100,6 +133,7 @@ GET /api/simulation/forecast?source=simulation&scenario=all&days=7&seed=42
 - `/api/overview-summary`：核心一初始顯示所需的日期範圍與微氣候摘要，不載入歷史明細列。
 - `/api/heat-metrics`：每日與跨日夜間 THI 指標。
 - `/api/yield-residuals`：DHI 對齊、舒適期 LMM、期望乳量／殘差及各 THI 指標 L0–L7 關聯、樣本數與關聯摘要。
+- `/api/milk-model-audit`：Step 2 純化舒適期訓練、分段 Quadratic LMM、Wood 曲線及逐牛／分段健檢。
 - `/api/microclimate-comparison`：CWA 月檔與舍內資料的 ΔTemp、ΔRH、ΔTHI 日內曲線。
 - `/api/session-analysis`：AM/PM 資料結構、日期層級配對點及迴歸統計。
 - `/api/weather`、`/api/forecast`：CWA 天氣狀態與既有 1–7 日全群斜率趨勢模型；預測端點不接受外站資料、不回傳天氣對照權重，前端不呈現全群平均乳量曲線。
@@ -114,3 +148,31 @@ GET /api/simulation/forecast?source=simulation&scenario=all&days=7&seed=42
 ```
 
 測試涵蓋 PDF 情境 A–D（夜間 THI≥78 超額累積分別為 12、12、42、24 THI-unit-hours）、跨日夜間、年度邊界、乳量偏差及 CWA 資料解析。
+
+### Step 2 個體模型健檢
+
+Step 1 產出的 `milk_panel_individual.csv` 提供 `segment_id` 與異常標記。模型只用 `THI < 68` 且 `is_outlier_modeling == False` 的列訓練；另以同一舒適期資料比較納入全部列的結果。Quadratic REML 的隨機截距群組為牛號×胎次×分段，不估全域胎次固定跳階；舊 `/api/yield-residuals` 欄位維持不變，新模型記錄中的 `expected_yield`／`yield_residual` 則相容映射到 `pred_quad`／`residual_quad`，並保留 `_quad`、`_wood` 專屬欄位。
+
+Wood 曲線以 NumPy 對數線性最小平方估計，檢查正參數與 30–100 天理論峰值；分段至少需 10 筆、2 筆 DIM<30 及 4 個不同 DIM 才直接擬合。未達條件或參數越界時，改用同胎次群體曲線及個體舒適期截距；群體 Wood 曲線不可用時使用同胎次 DIM 平均乳量的低階多項式。隨機斜率對照為依分段 DIM 中心化估計、以群體斜率變異收縮的個體線性修正。健檢 `model_diff_rmse` 是舒適期 `pred_quad` 與 `pred_wood` 的 RMS 差；`mad_zero_ratio` 是分段中任一 MAD=0 旗標的列比例，採 ≥0.5 為紅燈。舒適期擬合指標為樣本內診斷，非交叉驗證結果。
+
+重新產生三份排行與完整模型列：
+
+```sh
+.venv-2/bin/python -m backend.milk_model_audit
+```
+
+輸出位於 `output_milk/comfort_rmse_top10.csv`、`output_milk/model_diff_rmse_top10.csv`、`output_milk/cross_parity_missing_early_cows.csv` 與 `output_milk/milk_model_audit_todo.csv`；另寫出 `milk_model_health_summary.csv` 與供後續稽核使用的 `milk_model_predictions.csv`。
+
+### Step 3 前後端雙曲線與二維稽核
+
+專家模式的 Step 3 區塊呼叫 `/api/milk-model-audit`，提供 `pred_quad`／`pred_wood` 疊圖、乳量殘差副軸、舒適／熱緊迫 THI 色帶、分段線及建模排除點。可依牛號、segment、日期與 250 天核心牛群篩選，並匯出舒適期 RMSE 前十、模型差異前十、跨胎次／早期資料代表牛及異常待查清單的 CSV 或 JSON。
+
+`fit_status` 獨立表示模型擬合稽核：`OK`、`WARN`、`FAIL` 或無舒適期樣本的 `NA_NO_COMFORT`；`fit_method`、`fallback_used`、`fallback_reason` 則說明曲線來源及退回原因。核心牛群定義為分析期間至少 250 個有效乳量紀錄日，並不要求同一 segment 連續滿 250 天。燈號僅代表模型擬合與稽核情形，不是牛隻健康診斷；AM/PM 班次錯置檢核維持停用。API 輸出會將缺值序列化為 `null`，不允許 `NaN` 或無限值。
+
+### Step 4 環境 THI × 乳量殘差對照
+
+Step 4 讀取 Step 3 的 `output_milk/milk_model_predictions.csv`，以 `yield_residual` 作舊版相容基準；新模型殘差依 `fit_method` 選取 `residual_quad`、`residual_wood` 或 `residual_wood_random_slope`。新主分析排除 Step 1 outlier、`fit_status=FAIL` 與 `NA_NO_COMFORT`；後者保留在母體筆數稽核，但不進回歸。另提供全體／`is_core_250d`、OK+WARN／僅 OK 與「排除牛號 11232 及 Step 1 outlier」對照。
+
+使用 `.venv-2/bin/python -m backend.thi_model_comparison` 產生報表。分析盤點並沿用 `backend.yield_residuals.EXPOSURE_COLUMNS` 的日／夜 THI 均值、最大值、72／78 門檻時數、連續時數、百分比、超額累積及夜間低於 68 的連續時數；補算夜間 THI 均值／最大值及 `thi_analysis.py` 使用的內／外 THI 舊別名。亦以相同門檻計算 CWA 參考站指標，並明確與牛舍內部曝露分開。月增減、分類等級與感測器觀測數會列入指標清單，但不當作日 Lag 迴歸變數。Lag 0–7 以結果日期減 Lag 的日曆日期精確配對，不移值、不插補；夜間指標依 18:00–翌日 05:59 並歸到夜晚開始日，少於 4 筆夜間觀測時夜間均值／最大值留空。
+
+輸出包含 `thi_old_new_comparison`、`thi_all_vs_core_lag_comparison`、`thi_ok_vs_ok_warn_sensitivity`、`thi_residual_by_stratum`、`thi_indicator_inventory`、`thi_exclusion_impact` 的 CSV／JSON，以及 `thi_step4_summary.md`。回歸係數的 p 值採日期叢集穩健標準誤；Pearson p 值採雙側 t 近似。所有關聯與差異僅供探索性／描述性判讀，不代表因果。

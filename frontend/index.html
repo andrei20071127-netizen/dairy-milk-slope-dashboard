@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>牧場微氣候、乳量動態與智慧預警平台</title>
   <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/cow-cursor.css" />
   <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
 </head>
 <body>
@@ -387,6 +388,70 @@
       </div>
 
       <div class="card">
+        <h2>Step 3｜雙曲線模型稽核與個體檢視</h2>
+        <p id="milk-model-audit-note" class="data-gap-note">載入分段模型健檢與稽核資料中…</p>
+        <div id="milk-model-audit-kpis" class="kpi-grid"></div>
+        <div class="audit-overview-grid">
+          <section>
+            <h3>模型擬合狀態（fit_status）</h3>
+            <div id="milk-fit-status-distribution" class="audit-count-list"></div>
+          </section>
+          <section>
+            <h3>基線來源（fit_method）</h3>
+            <div id="milk-fit-method-distribution" class="audit-count-list"></div>
+            <h4>Fallback 原因</h4>
+            <div id="milk-fallback-reason-distribution" class="audit-count-list"></div>
+          </section>
+          <section>
+            <h3>FAIL 稽核清單</h3>
+            <div id="milk-fit-fail-list" class="table-wrap-full"></div>
+          </section>
+        </div>
+        <p class="muted-text">狀態代表模型擬合與稽核情形，不等於牛隻健康診斷。AM/PM 班次錯置檢核目前停用。250 天核心牛群依分析期內至少 250 個有效乳量紀錄日定義；這是涵蓋旗標，不是連續泌乳期判定。</p>
+
+        <div class="audit-filter-row">
+          <label class="inline-picker">牛號
+            <select id="milk-audit-cow" onchange="renderMilkModelAudit()"></select>
+          </label>
+          <label class="inline-picker">Segment
+            <select id="milk-audit-segment" onchange="renderMilkModelAudit()"></select>
+          </label>
+          <label class="inline-picker">起日
+            <input id="milk-audit-date-start" type="date" onchange="renderMilkModelAudit()" />
+          </label>
+          <label class="inline-picker">迄日
+            <input id="milk-audit-date-end" type="date" onchange="renderMilkModelAudit()" />
+          </label>
+          <label class="inline-picker">核心牛群
+            <select id="milk-audit-core" onchange="renderMilkModelAudit()">
+              <option value="all">全部</option>
+              <option value="core">僅 250 天核心牛群</option>
+            </select>
+          </label>
+        </div>
+        <div id="milk-model-audit-chart" class="chart-box-lg"></div>
+        <h3>模型舒適期排行與待查清單</h3>
+        <div class="audit-export-row">
+          <label class="inline-picker">匯出資料集
+            <select id="milk-audit-export-dataset">
+              <option value="comfort_rmse_top10">舒適期 RMSE 前十</option>
+              <option value="model_diff_rmse_top10">模型差異 RMSE 前十</option>
+              <option value="cross_parity_missing_early_cows">跨胎次／早期資料清單</option>
+              <option value="audit_todo">異常稽核待查清單</option>
+            </select>
+          </label>
+          <button type="button" class="secondary-btn" onclick="exportMilkModelAudit('csv')">下載 CSV</button>
+          <button type="button" class="secondary-btn" onclick="exportMilkModelAudit('json')">下載 JSON</button>
+        </div>
+        <div class="audit-rank-grid">
+          <section><h4>舒適期 RMSE 前十</h4><div id="milk-audit-rmse-ranking" class="table-wrap-full"></div></section>
+          <section><h4>新舊模型差異前十</h4><div id="milk-audit-diff-ranking" class="table-wrap-full"></div></section>
+          <section><h4>跨胎次／缺早期資料代表牛</h4><div id="milk-audit-cross-parity" class="table-wrap-full"></div></section>
+          <section><h4>異常稽核待查清單</h4><div id="milk-audit-todo" class="table-wrap-full"></div></section>
+        </div>
+      </div>
+
+      <div class="card">
         <h2>個體 DHI 對齊與 LMM 期望乳量／殘差</h2>
         <p id="yield-residual-model-note" class="data-gap-note">載入 DHI 個體資料與舒適期模型結果中…</p>
         <div id="yield-residual-kpis" class="kpi-grid"></div>
@@ -452,6 +517,7 @@
     </section>
   </main>
 
+  <script src="/static/cow-cursor.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

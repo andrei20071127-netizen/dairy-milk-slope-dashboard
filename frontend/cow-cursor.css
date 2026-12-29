@@ -1,0 +1,41 @@
+html.cow-active, html.cow-active * { cursor: none !important; }
+html.cow-active :is(input, textarea, [contenteditable="true"]) { cursor: text !important; }
+html.cow-active button:disabled { cursor: wait !important; }
+
+#cow-pointer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  user-select: none;
+  z-index: 2147483647;
+}
+#cow-pointer { display: none; }
+.cow-active #cow-pointer { display: block; }
+#cow-pointer > svg {
+  position: absolute;
+  overflow: visible;
+  width: 72px;
+  height: 61px;
+  filter: drop-shadow(0 1px 1px #18292f55);
+}
+#cow-pointer::after {
+  content: "";
+  position: absolute;
+  inset: -3px auto auto -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #173531;
+  box-shadow: 0 0 0 1.5px white, 0 1px 4px #17272488;
+}
+#cow-pointer.action::after { background: #ee902b; transform: scale(1.35); }
+.cow-body { transform-origin: 33px 42px; }
+.cow-pail, .cow-fill, .cow-foam { transform-origin: 40px 59px; }
+.cow-jet { stroke-dasharray: 26; stroke-dashoffset: 26; }
+.cow-drop, .cow-foam { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  #cow-pointer * { animation: none; }
+}

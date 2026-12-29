@@ -238,14 +238,19 @@ def _profile_reml(
 
 def _fit_random_intercept_lmm(
     training: pd.DataFrame,
+    group_column: str = "cow_id",
+    include_parity_effects: bool = True,
 ) -> dict[str, Any] | None:
-    parity_levels = sorted(training["parity"].astype(str).unique())
+    parity_levels = (
+        sorted(training["parity"].astype(str).unique())
+        if include_parity_effects else []
+    )
     dim_center = float(training["dim"].mean())
     design = _design_matrix(training, dim_center, parity_levels)
     observed = training["daily_milk"].to_numpy(dtype=float)
     groups = [
         np.asarray(indices, dtype=int)
-        for indices in training.groupby("cow_id", sort=False).indices.values()
+        for indices in training.groupby(group_column, sort=False).indices.values()
     ]
     if len(observed) <= design.shape[1] or np.linalg.matrix_rank(design) < design.shape[1]:
         return None
@@ -295,7 +300,7 @@ def _fit_random_intercept_lmm(
     residuals = observed - design @ beta
     random_effects = {}
     for indices, cow_id in zip(
-        groups, training.groupby("cow_id", sort=False).groups
+        groups, training.groupby(group_column, sort=False).groups
     ):
         shrinkage = tau / (1.0 + len(indices) * tau)
         random_effects[str(cow_id)] = float(shrinkage * residuals[indices].sum())
@@ -306,6 +311,7 @@ def _fit_random_intercept_lmm(
         "random_intercept_variance": tau * sigma_squared,
         "dim_center": dim_center,
         "parity_levels": parity_levels,
+        "group_column": group_column,
         "random_effects": random_effects,
     }
 
