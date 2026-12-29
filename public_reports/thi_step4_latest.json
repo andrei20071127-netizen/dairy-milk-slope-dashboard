@@ -1,0 +1,56 @@
+{
+  "generated_at": "2026-12-29T03:45:01.238405+00:00",
+  "step": 4,
+  "scope": {
+    "indicators": 50,
+    "lags": "0-7",
+    "alignment": "calendar_date_exact_no_imputation",
+    "exploratory_only": true,
+    "core_cohort": {
+      "cows": 20,
+      "rows": 5901
+    }
+  },
+  "best_correlations": {
+    "legacy": {
+      "metric": "cwa_thi72_pct",
+      "lag_days": 1,
+      "pearson_r": -0.128892,
+      "linear_slope": -0.012215,
+      "n": 6574
+    },
+    "cleaned_all": {
+      "metric": "cwa_night_thi72_longest_hours",
+      "lag_days": 0,
+      "pearson_r": -0.294449,
+      "linear_slope": -0.209082,
+      "n": 2893
+    },
+    "core_herd": {
+      "metric": "thi72_excess_unit_hours",
+      "lag_days": 1,
+      "pearson_r": -0.262738,
+      "linear_slope": -0.010909,
+      "n": 4394
+    }
+  },
+  "exclusion_impact": {
+    "excluded_cows": [
+      "11232",
+      "step1_outliers"
+    ],
+    "max_abs_delta_r": 0.01467,
+    "max_abs_delta_linear_coef": 0.01434,
+    "cow_11232": {
+      "rows": 342,
+      "legacy_valid_residual_rows": 288,
+      "outlier_rows": 21,
+      "fail_rows": 125
+    }
+  },
+  "verification": {
+    "tests_passed": 40,
+    "json_reports_strict_ok": 6,
+    "git_diff_check_ok": true
+  }
+}
