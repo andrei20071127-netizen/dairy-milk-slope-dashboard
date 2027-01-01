@@ -45,6 +45,8 @@ uvicorn backend.main:app --host 0.0.0.0 --port "$PORT" --proxy-headers
 
 相對資料路徑以專案根目錄為基準。Render 免費方案的檔案系統不適合作為持久化上傳磁碟。
 
+雲端未掛載 `MILK_DIR`／`DHI_DIR` 私有檔案時，`/api/overview-summary` 會回傳 `available: false`、`reason: cloud_storage_not_mounted` 與 `missing_files`，不會阻斷首頁其他請求；依賴乳量／DHI 檔案的明細、session 與預測 API 會回傳結構化 HTTP 503，並指出需掛載的資料目錄。前端以提示條顯示可用功能，不會把此狀態當成首頁初始化失敗。PostgreSQL 稽核與 Step 4 API 不依賴這些私有檔案。
+
 ### PostgreSQL、離線 ETL 與唯讀 API
 
 線上 `/api/audit/summary`、`/api/audit/records`、`/api/thi/step4` 只查 PostgreSQL，不即時解析 DHI Excel，也不回傳全量 records。ETL 在受控的本機環境讀取 `public_reports/thi_step4_latest.json`、Step 4 CSV 與本機 audit JSON（預設 `/tmp/audit_body.json`）；若沒有 audit JSON，則讀取 `output_milk/milk_model_predictions.csv` 和同目錄的稽核摘要 CSV。所有非有限數值會轉為 SQL `NULL`／JSON `null`，寫入以單一交易和 `ON CONFLICT` 安全重跑。

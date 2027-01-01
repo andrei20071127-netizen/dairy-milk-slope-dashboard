@@ -138,14 +138,36 @@ def classify_season(month: int) -> str:
   return "涼季 (4–5, 10–11月)"
 
 
+def _private_data_unavailable_detail(
+    missing_files: list[str],
+    message: str,
+    *,
+    reason: str = "cloud_storage_not_mounted",
+    required_env: tuple[str, ...] = ("DATA_DIR", "MILK_DIR", "DHI_DIR"),
+) -> dict[str, Any]:
+  return {
+      "code": "private_data_unavailable",
+      "reason": reason,
+      "message": message,
+      "missing_files": missing_files,
+      "required_env": list(required_env),
+  }
+
+
 def load_datasets() -> tuple[pd.DataFrame, pd.DataFrame, dict]:
   herd_path = MILK_DIR / "milk_daily_herd.csv"
   panel_path = MILK_DIR / "milk_panel_individual.csv"
   summary_path = MILK_DIR / "summary_for_demo.json"
 
-  if not herd_path.exists():
+  if not herd_path.is_file():
     raise HTTPException(
-        status_code=404, detail="找不到 output_milk/milk_daily_herd.csv"
+        status_code=503,
+        detail=_private_data_unavailable_detail(
+            ["MILK_DIR/milk_daily_herd.csv"],
+            "雲端尚未掛載乳量私有檔案，缺少 milk_daily_herd.csv；"
+            "請設定 MILK_DIR 並掛載乳量資料。",
+            required_env=("MILK_DIR",),
+        ),
     )
 
   herd = pd.read_csv(herd_path, parse_dates=["date"], encoding="utf-8-sig")
@@ -355,12 +377,22 @@ def analyze_current_yield_residuals(
   try:
     dhi = load_dhi_records()
   except DHIDataError as exc:
-    return _unavailable_yield_residuals(str(exc))
+    return _unavailable_yield_residuals(
+        str(exc),
+        reason_code="dhi_data_unavailable",
+        required_env=("DHI_DIR", "DATA_DIR"),
+    )
   if dhi is None:
     load_dhi_records.cache_clear()
     return _unavailable_yield_residuals(
         "找不到成對的 2025、2026 DHI Excel 檔。請掛載至 DHI_DIR "
-        "（預設為 DATA_DIR/dhi），或分別設定 DHI_2025_PATH 與 DHI_2026_PATH。"
+        "（預設為 DATA_DIR/dhi），或分別設定 DHI_2025_PATH 與 DHI_2026_PATH。",
+        reason_code="cloud_storage_not_mounted",
+        missing_files=[
+            "DHI_2025_PATH (or DHI_DIR/*2025*.xlsx)",
+            "DHI_2026_PATH (or DHI_DIR/*2026*.xlsx)",
+        ],
+        required_env=("DHI_DIR", "DATA_DIR"),
     )
   if panel is None:
     _, panel, _ = load_datasets()
@@ -369,7 +401,10 @@ def analyze_current_yield_residuals(
     return _unavailable_yield_residuals(
         "個體乳量資料缺少必要欄位："
         f"{'、'.join(sorted(missing_panel_columns))}。請確認 MILK_DIR "
-        "已掛載 milk_panel_individual.csv。"
+        "已掛載 milk_panel_individual.csv。",
+        reason_code="private_data_incomplete",
+        missing_files=["MILK_DIR/milk_panel_individual.csv"],
+        required_env=("MILK_DIR",),
     )
   heat = summarize_daily_heat(
       load_barn_observations(DATA_DIR),
@@ -378,8 +413,14 @@ def analyze_current_yield_residuals(
   return analyze_yield_residuals(panel, dhi, heat)
 
 
-def _unavailable_yield_residuals(reason: str) -> dict[str, Any]:
-  return {
+def _unavailable_yield_residuals(
+    reason: str,
+    *,
+    reason_code: str | None = None,
+    missing_files: list[str] | None = None,
+    required_env: tuple[str, ...] = (),
+) -> dict[str, Any]:
+  result = {
       "available": False,
       "reason": reason,
       "error": reason,
@@ -387,6 +428,13 @@ def _unavailable_yield_residuals(reason: str) -> dict[str, Any]:
       "training_samples": 0,
       "records": [],
   }
+  if reason_code:
+    result["reason_code"] = reason_code
+  if missing_files is not None:
+    result["missing_files"] = missing_files
+  if required_env:
+    result["required_env"] = list(required_env)
+  return result
 
 
 @app.get("/api/operations")
@@ -703,6 +751,21 @@ def get_yield_residuals():
     result = _cached_yield_residuals()
     if not result.get("available"):
       _cached_yield_residuals.cache_clear()
+  except HTTPException as exc:
+    logger.exception("Private data unavailable for yield residual analysis")
+    detail = exc.detail
+    if isinstance(detail, dict):
+      result = _unavailable_yield_residuals(
+          str(detail.get("message", "乳量殘差分析暫時無法使用。")),
+          reason_code=detail.get("reason"),
+          missing_files=detail.get("missing_files"),
+          required_env=tuple(detail.get("required_env") or ()),
+      )
+    else:
+      result = _unavailable_yield_residuals(
+          str(detail),
+          reason_code="private_data_unavailable",
+      )
   except Exception:
     logger.exception("Failed to load yield residual analysis")
     result = _unavailable_yield_residuals(
@@ -1013,8 +1076,38 @@ def get_microclimate_comparison():
 
 @app.get("/api/overview-summary")
 def get_overview_summary():
-  _, _, summary = load_datasets()
+  try:
+    _, _, summary = load_datasets()
+  except HTTPException as exc:
+    detail = exc.detail
+    if not isinstance(detail, dict) or detail.get("code") != "private_data_unavailable":
+      raise
+    try:
+      microclimate = current_microclimate_summary({})
+    except Exception:
+      logger.exception("Failed to load microclimate summary without milk data")
+      microclimate = {
+          "available": False,
+          "plain_summary": "目前沒有可用的舍內外微氣候摘要。",
+          "delta": {},
+      }
+    return {
+        "available": False,
+        "reason": detail["reason"],
+        "message": (
+            "雲端目前未掛載乳量／DHI 私有檔案，"
+            "核心資料庫與微氣候統計仍可正常檢視。"
+        ),
+        "missing_files": detail["missing_files"],
+        "required_env": detail["required_env"],
+        "date_bounds": {
+            "min": ANALYSIS_START.strftime("%Y-%m-%d"),
+            "max": ANALYSIS_END.strftime("%Y-%m-%d"),
+        },
+        "microclimate": microclimate,
+    }
   return {
+      "available": True,
       "date_bounds": {
           "min": ANALYSIS_START.strftime("%Y-%m-%d"),
           "max": ANALYSIS_END.strftime("%Y-%m-%d"),
@@ -1063,10 +1156,15 @@ def _build_overview(
     if missing_panel_columns:
       raise HTTPException(
           status_code=503,
-          detail=(
-              "個體乳量資料不可用，缺少欄位："
-              f"{'、'.join(sorted(missing_panel_columns))}。"
-              "請確認 MILK_DIR 已掛載 milk_panel_individual.csv。"
+          detail=_private_data_unavailable_detail(
+              ["MILK_DIR/milk_panel_individual.csv"],
+              (
+                  "個體乳量資料不可用，缺少欄位："
+                  f"{'、'.join(sorted(missing_panel_columns))}。"
+                  "請確認 MILK_DIR 已掛載 milk_panel_individual.csv。"
+              ),
+              reason="private_data_incomplete",
+              required_env=("MILK_DIR",),
           ),
       )
     individual_records = panel[panel["牛号"] == cow_id].copy()
@@ -1315,14 +1413,16 @@ def get_overview(
     if exc.status_code < 500:
       raise
     logger.exception("Overview data unavailable for cow_id=%s", cow_id)
+    if isinstance(exc.detail, dict):
+      error = exc.detail
+    else:
+      error = {
+          "code": "overview_unavailable",
+          "message": str(exc.detail),
+      }
     return JSONResponse(
         status_code=exc.status_code,
-        content={
-            "error": {
-                "code": "overview_unavailable",
-                "message": str(exc.detail),
-            },
-        },
+        content={"error": error},
     )
   except Exception:
     logger.exception("Failed to build overview for cow_id=%s", cow_id)
@@ -1340,6 +1440,25 @@ def get_overview(
             },
         },
     )
+
+
+@app.get("/api/overview/{cow_id}")
+def get_individual_overview(
+    cow_id: str,
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    season: str = Query(default="全部季節"),
+    herd_size: int = Query(default=40, ge=1, le=2000),
+    base_price: float = Query(default=34.0, ge=5.0, le=200.0),
+):
+  return get_overview(
+      start_date=start_date,
+      end_date=end_date,
+      season=season,
+      cow_id=cow_id,
+      herd_size=herd_size,
+      base_price=base_price,
+  )
 
 
 @app.get("/api/forecast")

@@ -250,6 +250,14 @@ body {
   color: var(--danger);
   border: 1px solid #fecaca;
 }
+.cloud-storage-banner {
+  margin: 16px 24px 0;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: #fff7e6;
+  color: #754716;
+  border: 1px solid #f3d19c;
+}
 .hidden { display: none; }
 
 .container { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; }

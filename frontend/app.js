@@ -74,8 +74,25 @@ function showError(msg) {
   el.classList.remove("hidden");
 }
 
+function showStatusNotice(msg) {
+  const el = document.getElementById("cloud-storage-banner");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+}
+
+function showCloudStorageNotice() {
+  showStatusNotice(
+    "雲端目前未掛載乳量／DHI 私有檔案，核心資料庫與微氣候統計仍可正常檢視"
+  );
+}
+
+function clearStatusNotice() {
+  document.getElementById("cloud-storage-banner").classList.add("hidden");
+}
+
 function clearError() {
-  document.getElementById("alert-banner").classList.add("hidden");
+  const el = document.getElementById("alert-banner");
+  el.classList.add("hidden");
 }
 
 function escapeHtml(value) {
@@ -133,13 +150,14 @@ async function initCowOptions() {
       option.textContent = `牛號 ${cow}`;
       select.appendChild(option);
     });
+    if (!cowIds.size) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.disabled = true;
+      option.textContent = "目前沒有可用牛號";
+      select.appendChild(option);
+    }
   });
-  if (!cowIds.size) {
-    const message = primaryError
-      ? `牛號選單載入失敗：${primaryError.message}`
-      : "目前可用的牛隻與稽核資料中沒有牛號。";
-    showError(message);
-  }
 }
 
 async function fetchJson(url) {
@@ -152,7 +170,10 @@ async function fetchJson(url) {
     } catch {
       data = null;
     }
-    const message = data?.detail || data?.error?.message;
+    const detail = typeof data?.detail === "string"
+      ? data.detail
+      : data?.detail?.message;
+    const message = data?.error?.message || detail || data?.message;
     throw new Error(message || `請求失敗（HTTP ${response.status}）。`);
   }
   if (!text.trim()) {
@@ -178,12 +199,33 @@ function showRetryError(target, error, retry) {
 }
 
 async function loadCore1Summary() {
-  const [data, weather] = await Promise.all([
+  const [summaryResult, weatherResult] = await Promise.allSettled([
     fetchJson("/api/overview-summary"),
     fetchJson("/api/weather"),
   ]);
-  renderMicroclimateSummary(data.microclimate || {});
-  renderStationWeatherStatus(weather);
+  if (summaryResult.status === "fulfilled") {
+    const data = summaryResult.value;
+    renderMicroclimateSummary(data.microclimate || {});
+    if (data.reason === "cloud_storage_not_mounted") {
+      showCloudStorageNotice();
+    } else if (data.available !== false) {
+      clearStatusNotice();
+    }
+  } else {
+    console.error("載入乳量總覽摘要失敗", summaryResult.reason);
+    document.getElementById("micro-summary").textContent =
+      `乳量總覽暫時無法載入：${summaryResult.reason.message}`;
+  }
+
+  if (weatherResult.status === "fulfilled") {
+    renderStationWeatherStatus(weatherResult.value);
+  } else {
+    console.error("載入外站天氣失敗", weatherResult.reason);
+    renderStationWeatherStatus({
+      observation: { warning: weatherResult.reason.message },
+      forecast: { warning: weatherResult.reason.message },
+    });
+  }
 }
 
 function historyParamsFromControls(prefix, includeSeason = false) {
@@ -240,9 +282,7 @@ async function queryHistory() {
     historyQueried = false;
     lastHistoryParams = null;
     renderTable();
-    const message = `歷史明細查詢失敗：${error.message}`;
-    showRetryError(context, new Error(message), queryHistory);
-    showError(message);
+    showRetryError(context, error, queryHistory);
   } finally {
     button.disabled = false;
   }
@@ -268,7 +308,11 @@ async function refreshValueSimulation() {
       `沿用核心一查詢區間：${data.applied_range.start} ～ ${data.applied_range.end} ｜ ` +
       `${data.applied_range.target_label} ｜ 季別：${data.applied_range.season}`;
   } catch (error) {
-    showError(`價值模擬更新失敗：${error.message}`);
+    showRetryError(
+      document.getElementById("value-range-note"),
+      error,
+      refreshValueSimulation
+    );
   } finally {
     button.disabled = false;
   }
@@ -340,7 +384,6 @@ async function loadOperations() {
     context.textContent = `未來巡視清單更新失敗：${error.message}`;
     document.getElementById("operations-tbody").innerHTML =
       `<tr><td colspan="5">請確認個體乳量資料與 API 後重試。</td></tr>`;
-    showError(`現場清單更新失敗：${error.message}`);
   }
 }
 
@@ -620,7 +663,11 @@ async function queryTrendHistory() {
       if (inspectChart) inspectChart.clear();
     }
   } catch (error) {
-    showError(`歷史走勢查詢失敗：${error.message}`);
+    showRetryError(
+      document.getElementById("trend-context"),
+      error,
+      queryTrendHistory
+    );
   } finally {
     button.disabled = false;
   }
@@ -692,7 +739,11 @@ async function executeForecast() {
     await loadOperations();
   } catch (error) {
     if (requestId === forecastRequestId) {
-      showError(`短期模型參考更新失敗：${error.message}`);
+      showRetryError(
+        document.getElementById("future-forecast-note"),
+        error,
+        executeForecast
+      );
     }
   } finally {
     if (requestId === forecastRequestId) {
@@ -757,7 +808,6 @@ async function loadSimulationForecast() {
       `<tr><td colspan="6">無法載入資料；請確認 API 與來源設定後重試。</td></tr>`;
     simulationMilkChart?.clear();
     simulationThiChart?.clear();
-    showError(`模擬預警資料載入失敗：${error.message}`);
   } finally {
     if (requestId === simulationRequestId) button.disabled = false;
   }
@@ -1452,17 +1502,22 @@ window.addEventListener("resize", () => {
 });
 
 (async function boot() {
-  try {
-    await initCowOptions();
-    await Promise.all([
-      loadCore1Summary(),
-      loadResearchGallery(),
-      loadExpertAnalytics(),
-      loadModelMetrics(),
-      loadMilkModelAudit(),
-    ]);
-  } catch (error) {
-    showError(`平台初始載入失敗：${error.message}`);
+  const results = await Promise.allSettled([
+    initCowOptions(),
+    loadCore1Summary(),
+    loadResearchGallery(),
+    loadExpertAnalytics(),
+    loadModelMetrics(),
+    loadMilkModelAudit(),
+  ]);
+  const failures = results.filter((result) => result.status === "rejected");
+  if (failures.length) {
+    failures.forEach((result) => {
+      console.error("首頁區塊初始化失敗", result.reason);
+    });
+    if (document.getElementById("cloud-storage-banner").classList.contains("hidden")) {
+      showStatusNotice("部分資料區塊暫時無法載入；其他已成功的資料仍可檢視。");
+    }
   }
 })();
 

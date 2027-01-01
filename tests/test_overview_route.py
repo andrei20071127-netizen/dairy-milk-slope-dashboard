@@ -30,8 +30,10 @@ class OverviewRouteTests(unittest.TestCase):
     self.assertIsInstance(response, JSONResponse)
     self.assertEqual(response.status_code, 503)
     body = json.loads(response.body)
-    self.assertEqual(body["error"]["code"], "overview_unavailable")
+    self.assertEqual(body["error"]["code"], "private_data_unavailable")
+    self.assertEqual(body["error"]["reason"], "private_data_incomplete")
     self.assertIn("milk_panel_individual.csv", body["error"]["message"])
+    self.assertIn("milk_panel_individual.csv", body["error"]["missing_files"][0])
     log_exception.assert_called_once()
 
   def test_unexpected_overview_failure_is_logged_and_not_returned_as_500(self):
