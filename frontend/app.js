@@ -89,16 +89,57 @@ function escapeHtml(value) {
 }
 
 async function initCowOptions() {
-  const data = await fetchJson("/api/cows");
+  const cowIds = new Set();
+  let primaryError = null;
+  try {
+    const data = await fetchJson("/api/cows");
+    (data.cows || []).forEach((cow) => {
+      const cowId = String(cow ?? "").trim();
+      if (cowId) cowIds.add(cowId);
+    });
+  } catch (error) {
+    primaryError = error;
+    console.warn("從 /api/cows 載入牛號失敗，改查詢稽核資料", error);
+  }
+
+  if (!cowIds.size) {
+    const fallbackResults = await Promise.allSettled([
+      fetchJson("/api/audit/summary"),
+      fetchJson("/api/audit/records?page=1&limit=200"),
+    ]);
+    const addCowIds = (rows) => {
+      if (!Array.isArray(rows)) return;
+      rows.forEach((row) => {
+        const cowId = String(row?.cow_id ?? "").trim();
+        if (cowId) cowIds.add(cowId);
+      });
+    };
+    fallbackResults.forEach((result) => {
+      if (result.status !== "fulfilled") return;
+      const data = result.value;
+      addCowIds(data.items);
+      addCowIds(data.health_summary);
+      addCowIds(data.comfort_rmse_top10);
+      addCowIds(data.model_diff_rmse_top10);
+      addCowIds(data.cross_parity_missing_early_cows);
+    });
+  }
+
   ["history-cow-select", "trend-cow-select"].forEach((id) => {
     const select = document.getElementById(id);
-    (data.cows || []).forEach((cow) => {
+    cowIds.forEach((cow) => {
       const option = document.createElement("option");
       option.value = cow;
       option.textContent = `牛號 ${cow}`;
       select.appendChild(option);
     });
   });
+  if (!cowIds.size) {
+    const message = primaryError
+      ? `牛號選單載入失敗：${primaryError.message}`
+      : "目前可用的牛隻與稽核資料中沒有牛號。";
+    showError(message);
+  }
 }
 
 async function fetchJson(url) {

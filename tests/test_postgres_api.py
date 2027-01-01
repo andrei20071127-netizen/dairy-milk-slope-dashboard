@@ -8,11 +8,47 @@ from backend.main import (
     database_unavailable_handler,
     get_audit_records,
     get_audit_summary,
+    get_cow_list,
     get_thi_step4,
 )
 
 
 class PostgresApiTests(unittest.TestCase):
+  def test_cow_list_uses_database_when_local_milk_files_are_unavailable(self):
+    with (
+        patch.dict("os.environ", {"DATABASE_URL": "postgresql://test"}),
+        patch(
+            "backend.main.query_all",
+            return_value=[{"cow_id": "11232"}, {"cow_id": "10821"}],
+        ),
+        patch(
+            "backend.main.load_datasets",
+            side_effect=FileNotFoundError("milk files not mounted"),
+        ),
+    ):
+      result = get_cow_list()
+
+    self.assertEqual(result["cows"], ["10821", "11232"])
+
+  def test_cow_list_falls_back_to_local_panel_when_database_fails(self):
+    import pandas as pd
+
+    panel = pd.DataFrame({"牛号": ["11232", "10821", "11232"]})
+    with (
+        patch.dict("os.environ", {"DATABASE_URL": "postgresql://test"}),
+        patch(
+            "backend.main.query_all",
+            side_effect=DatabaseUnavailable("database offline"),
+        ),
+        patch(
+            "backend.main.load_datasets",
+            return_value=(None, panel, {}),
+        ),
+    ):
+      result = get_cow_list()
+
+    self.assertEqual(result["cows"], ["10821", "11232"])
+
   def test_audit_summary_reads_latest_compact_row(self):
     row = {
         "comfort_threshold": "THI < 68",

@@ -540,10 +540,37 @@ def get_operations():
 
 @app.get("/api/cows")
 def get_cow_list():
-  _, panel, _ = load_datasets()
-  if panel.empty or "牛号" not in panel.columns:
-    return {"cows": []}
-  return {"cows": sorted(panel["牛号"].dropna().unique().tolist())}
+  cow_ids: set[str] = set()
+  sources_failed = []
+
+  if os.environ.get("DATABASE_URL"):
+    try:
+      rows = query_all("SELECT cow_id FROM cows ORDER BY cow_id")
+      cow_ids.update(
+          str(row["cow_id"]).strip()
+          for row in rows
+          if row.get("cow_id") is not None and str(row["cow_id"]).strip()
+      )
+    except Exception:
+      logger.exception("Failed to load cow IDs from PostgreSQL")
+      sources_failed.append("資料庫")
+
+  try:
+    _, panel, _ = load_datasets()
+    if not panel.empty and "牛号" in panel.columns:
+      cow_ids.update(
+          str(cow_id).strip()
+          for cow_id in panel["牛号"].dropna().unique()
+          if str(cow_id).strip()
+      )
+  except Exception:
+    logger.exception("Failed to load cow IDs from local milk data")
+    sources_failed.append("本機乳量資料")
+
+  result = {"cows": sorted(cow_ids)}
+  if not cow_ids and sources_failed:
+    result["error"] = f"無法從{'或'.join(sources_failed)}載入牛號。"
+  return result
 
 
 @app.get("/api/heat-metrics")
