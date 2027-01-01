@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from datetime import date, timedelta
 from functools import lru_cache
@@ -41,6 +42,7 @@ import pandas as pd
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+logger = logging.getLogger(__name__)
 
 
 def _resolve_configured_path(value: str | Path) -> Path:
@@ -577,7 +579,16 @@ def get_heat_metrics(
 
 @app.get("/api/yield-residuals")
 def get_yield_residuals():
-  result = analyze_current_yield_residuals()
+  try:
+    result = _cached_yield_residuals()
+  except Exception:
+    logger.exception("Failed to load yield residual analysis")
+    result = {
+        "available": False,
+        "training_cows": [],
+        "records": [],
+        "error": "乳量殘差分析暫時無法使用。",
+    }
   return {
       **result,
       "analysis_period": {
@@ -585,6 +596,11 @@ def get_yield_residuals():
       "end": ANALYSIS_END.strftime("%Y-%m-%d"),
       },
   }
+
+
+@lru_cache(maxsize=1)
+def _cached_yield_residuals() -> dict[str, Any]:
+  return analyze_current_yield_residuals()
 
 
 @app.get("/api/audit/summary")
