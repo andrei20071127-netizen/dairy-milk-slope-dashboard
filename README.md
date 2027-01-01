@@ -36,8 +36,9 @@ uvicorn backend.main:app --host 0.0.0.0 --port "$PORT" --proxy-headers
 | `REPORT_DIR` | 固定為 `public_reports/`；Render Blueprint 同值 | 唯讀掛載到 `/reports/`，僅允許讀取 JSON；不得改指向私有資料目錄。 |
 | `CHART_DIR` | 有預設值 `output_charts/` | 研究圖表的唯讀 `/charts/` 來源目錄。 |
 | `FRONTEND_DIR` | 有預設值 `frontend/` | `index.html`、`app.js`、`styles.css` 及其他前端資產。 |
+| `DHI_DIR` | 預設為 `$DATA_DIR/dhi/` | Render 持久磁碟或其他私有掛載的 DHI Excel 搜尋目錄；相對路徑以專案根目錄為基準。 |
 | `DATABASE_URL` | PostgreSQL 必要 | 只從環境變數讀取；Render Postgres、Supabase、Neon 均可使用 `postgresql://...`。依服務商要求在連線字串加 `?sslmode=require`。 |
-| `DHI_2025_PATH`、`DHI_2026_PATH` | 有 DHI 模型時需成對設定 | 兩份 DHI Excel 的完整路徑；未設定時，程式依序搜尋 `$DATA_DIR/dhi/` 與使用者 `Downloads/`。 |
+| `DHI_2025_PATH`、`DHI_2026_PATH` | 選用 | 個別 DHI Excel 檔案或其資料夾；未設定時，依年份在 `DHI_DIR`、`$DATA_DIR/dhi/`、`$MILK_DIR/dhi/`、`$DATA_DIR/` 與本機 `Downloads/` 搜尋。 |
 | `CWA_API_KEY` | 選用 | CWA 即時觀測／預報授權碼；只在部署平台的 Secret 設定，不要提交到版本庫。 |
 | `CWA_FORECAST_LOCATION` | 選用 | CWA 預報縣市名稱；只有無法從測站資料辨識縣市時才需指定。 |
 | `CORS_ALLOWED_ORIGINS` | 選用，預設空白 | 僅在前端與 API 使用不同來源時設定，以逗號分隔完整來源（scheme、host、必要時含 port）；同源部署不需啟用跨來源存取。 |
@@ -105,7 +106,7 @@ curl -i -X PUT https://dairy-milk-slope-dashboard.onrender.com/reports/test.json
 - 夜間採 18:00–翌日 06:00，夜晚以 18:00 所在日期標記。THI 使用既有溫濕度指數公式；門檻為 72、78，夜間散熱門檻為 THI < 68。
 - CWA 歷史月檔讀取 `data/weather_xinyi/*.csv` 的 Multifield Hourly 格式，配對本地時間後計算舍內減外站的 ΔTemp、ΔRH、ΔTHI 和 24 小時平均日內曲線。
 - 前 7 日偏差使用當日前七個曆日的有效乳量平均（至少 3 筆）；冷季基準為個體於 12、1、2、3 月的分析期平均乳量。
-- DHI 檔案使用「場內編號、胎次、天數、採樣日期、最近分娩日期」欄位。DIM 只在相同胎次／分娩日期的 DHI 已觀測採樣日期窗內推算；窗外、跨胎次或資料不一致時保留空值。預設依序搜尋 `data/dhi/` 與 `~/Downloads/` 的兩份來源檔；也可分別用環境變數 `DHI_2025_PATH`、`DHI_2026_PATH` 指定位置。來源活頁簿不需提交到版本庫。
+- DHI 檔案使用「場內編號、胎次、天數、採樣日期、最近分娩日期」欄位。載入器依欄位辨識工作表，也容許標題列前有少量說明列及常見中／英文欄名；缺欄或活頁簿無法讀取時，LMM API 會回報原因而不輸出部分資料。DIM 只在相同胎次／分娩日期的 DHI 已觀測採樣日期窗內推算；窗外、跨胎次或資料不一致時保留空值。Render 請將私有來源掛載到 `DHI_DIR` 或設定 `DHI_2025_PATH`、`DHI_2026_PATH`；來源活頁簿不需提交到版本庫。
 - DHI 對齊後，以每日平均牛舍 THI < 68 的觀測訓練隨機截距 LMM：固定效果為 DIM、DIM²、胎次，牛號為隨機截距；模型期望乳量外推至可對齊個體日，乳量殘差為實際乳量減期望乳量。統計以 NumPy 實作 REML，不需安裝 `statsmodels`。殘差／THI 關聯是熱負荷、應激與未納入因素的綜合描述，不能解讀為單一因果。
 - AM/PM 依原始擠乳時間 `<12:00` / `≥12:00` 分類，不依欄位順序猜測；關聯分析先彙整成日期層級平均，PM 配同日熱負荷、AM 配前一晚熱負荷。
 

@@ -59,16 +59,30 @@ def _path_from_env(name: str, default: Path) -> Path:
 
 DATA_DIR = _path_from_env("DATA_DIR", BASE_DIR / "data")
 MILK_DIR = _path_from_env("MILK_DIR", BASE_DIR / "output_milk")
+DHI_DIR = _path_from_env("DHI_DIR", DATA_DIR / "dhi")
 PUBLIC_REPORT_DIR = (BASE_DIR / "public_reports").resolve()
 REPORT_DIR = _path_from_env("REPORT_DIR", PUBLIC_REPORT_DIR)
 if REPORT_DIR != PUBLIC_REPORT_DIR:
   raise RuntimeError("REPORT_DIR 僅允許指向 public_reports/。")
 CHART_DIR = _path_from_env("CHART_DIR", BASE_DIR / "output_charts")
 FRONTEND_DIR = _path_from_env("FRONTEND_DIR", BASE_DIR / "frontend")
-DHI_FILE_NAMES = (
-    "台大 DHI2025-1002.xlsx",
-    "台大DHI2026(01-09)-1002.xlsx",
-)
+DHI_REQUIRED_COLUMNS = frozenset({
+    "場內編號", "胎次", "天數", "採樣日期", "最近分娩日期",
+})
+DHI_COLUMN_ALIASES = {
+    "場內編號": {"場內編號", "场内编号", "牛號", "牛号", "cow_id", "cow id"},
+    "胎次": {"胎次", "parity"},
+    "天數": {"天數", "天数", "日數", "日数", "dim"},
+    "採樣日期": {"採樣日期", "采样日期", "測乳日期", "测乳日期", "sample_date"},
+    "最近分娩日期": {
+        "最近分娩日期", "最近分娩日", "calving_date",
+    },
+}
+DHI_HEADER_ALIASES = {
+    alias.strip().replace("\ufeff", "").casefold(): canonical
+    for canonical, aliases in DHI_COLUMN_ALIASES.items()
+    for alias in aliases
+}
 CORS_ALLOWED_ORIGINS = [
     origin.strip()
     for origin in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",")
@@ -92,6 +106,10 @@ class PublicJSONReports(StaticFiles):
           detail="只提供核准公開的 JSON 報表。",
       )
     return await super().get_response(path, scope)
+
+
+class DHIDataError(ValueError):
+  """Raised when a discovered DHI workbook cannot provide the required fields."""
 
 
 @app.exception_handler(DatabaseUnavailable)
@@ -188,34 +206,91 @@ def load_datasets() -> tuple[pd.DataFrame, pd.DataFrame, dict]:
 
 @lru_cache(maxsize=1)
 def load_dhi_records() -> pd.DataFrame | None:
-  configured_paths = [
-      os.environ.get("DHI_2025_PATH"),
-      os.environ.get("DHI_2026_PATH"),
-  ]
-  if any(configured_paths):
-    if not all(configured_paths):
-      return None
-    paths = [
-        _resolve_configured_path(path)
-        for path in configured_paths
-        if path is not None
-    ]
-  else:
-    candidates = [
-        [DATA_DIR / "dhi" / name for name in DHI_FILE_NAMES],
-        [Path.home() / "Downloads" / name for name in DHI_FILE_NAMES],
-    ]
-    paths = next(
-        (candidate for candidate in candidates if all(path.is_file() for path in candidate)),
-        [],
-    )
-    if not paths:
-      return None
-
-  if not all(path.is_file() for path in paths):
+  paths = [_find_dhi_workbook(year) for year in (2025, 2026)]
+  if any(path is None for path in paths):
     return None
-  frames = [pd.read_excel(path) for path in paths]
+  frames = [_read_dhi_workbook(path) for path in paths if path is not None]
   return pd.concat(frames, ignore_index=True)
+
+
+def _find_dhi_workbook(year: int) -> Path | None:
+  configured_value = os.environ.get(f"DHI_{year}_PATH", "").strip()
+  search_dirs = [
+      DHI_DIR,
+      DATA_DIR / "dhi",
+      MILK_DIR / "dhi",
+      DATA_DIR,
+      Path.home() / "Downloads",
+  ]
+  if configured_value:
+    configured_path = _resolve_configured_path(configured_value)
+    if configured_path.is_file():
+      return configured_path
+    if configured_path.is_dir():
+      search_dirs.insert(0, configured_path)
+    else:
+      raise DHIDataError(
+          f"DHI_{year}_PATH 指定的檔案或資料夾不存在。"
+      )
+
+  seen_dirs: set[Path] = set()
+  for directory in search_dirs:
+    if directory in seen_dirs or not directory.is_dir():
+      continue
+    seen_dirs.add(directory)
+    for path in sorted(directory.iterdir()):
+      if path.suffix.casefold() != ".xlsx":
+        continue
+      if path.name.startswith("~$") or str(year) not in path.stem:
+        continue
+      is_designated_dir = directory in {DHI_DIR, DATA_DIR / "dhi", MILK_DIR / "dhi"}
+      if not is_designated_dir and not any(
+          token in path.stem.casefold() for token in ("dhi", "台大")
+      ):
+        continue
+      return path
+  return None
+
+
+def _read_dhi_workbook(path: Path) -> pd.DataFrame:
+  try:
+    with pd.ExcelFile(path) as workbook:
+      best_missing = DHI_REQUIRED_COLUMNS
+      for sheet_name in workbook.sheet_names:
+        try:
+          raw = pd.read_excel(workbook, sheet_name=sheet_name, header=None)
+        except Exception:
+          logger.warning(
+              "Unable to read DHI sheet %s in %s",
+              sheet_name,
+              path.name,
+              exc_info=True,
+          )
+          continue
+        for header_row in range(min(len(raw), 10)):
+          headers = [
+              DHI_HEADER_ALIASES.get(
+                  str(value).strip().replace("\ufeff", "").casefold(),
+                  str(value).strip().replace("\ufeff", ""),
+              )
+              for value in raw.iloc[header_row].tolist()
+          ]
+          missing = DHI_REQUIRED_COLUMNS - set(headers)
+          if len(missing) < len(best_missing):
+            best_missing = missing
+          if not missing:
+            records = raw.iloc[header_row + 1:].copy()
+            records.columns = headers
+            return records.loc[:, ~records.columns.duplicated()].reset_index(drop=True)
+    missing_fields = "、".join(sorted(best_missing))
+    raise DHIDataError(
+        f"{path.name} 的工作表找不到完整 DHI 欄位；缺少：{missing_fields}。"
+    )
+  except DHIDataError:
+    raise
+  except Exception as exc:
+    logger.exception("Failed to read DHI workbook %s", path.name)
+    raise DHIDataError(f"DHI 活頁簿 {path.name} 無法讀取。") from exc
 
 
 @lru_cache(maxsize=1)
@@ -277,23 +352,41 @@ def load_night_heat_observations() -> pd.DataFrame:
 def analyze_current_yield_residuals(
     panel: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
-  dhi = load_dhi_records()
+  try:
+    dhi = load_dhi_records()
+  except DHIDataError as exc:
+    return _unavailable_yield_residuals(str(exc))
   if dhi is None:
-    return {
-        "available": False,
-        "reason": (
-            "找不到兩份 DHI 活頁簿。請放入 data/dhi/，或設定 "
-            "DHI_2025_PATH 與 DHI_2026_PATH。"
-        ),
-        "records": [],
-    }
+    load_dhi_records.cache_clear()
+    return _unavailable_yield_residuals(
+        "找不到成對的 2025、2026 DHI Excel 檔。請掛載至 DHI_DIR "
+        "（預設為 DATA_DIR/dhi），或分別設定 DHI_2025_PATH 與 DHI_2026_PATH。"
+    )
   if panel is None:
     _, panel, _ = load_datasets()
+  missing_panel_columns = {"牛号", "date", "daily_milk"} - set(panel.columns)
+  if missing_panel_columns:
+    return _unavailable_yield_residuals(
+        "個體乳量資料缺少必要欄位："
+        f"{'、'.join(sorted(missing_panel_columns))}。請確認 MILK_DIR "
+        "已掛載 milk_panel_individual.csv。"
+    )
   heat = summarize_daily_heat(
       load_barn_observations(DATA_DIR),
       load_exposure_metrics(),
   )
   return analyze_yield_residuals(panel, dhi, heat)
+
+
+def _unavailable_yield_residuals(reason: str) -> dict[str, Any]:
+  return {
+      "available": False,
+      "reason": reason,
+      "error": reason,
+      "training_cows": [],
+      "training_samples": 0,
+      "records": [],
+  }
 
 
 @app.get("/api/operations")
@@ -608,14 +701,13 @@ def get_heat_metrics(
 def get_yield_residuals():
   try:
     result = _cached_yield_residuals()
+    if not result.get("available"):
+      _cached_yield_residuals.cache_clear()
   except Exception:
     logger.exception("Failed to load yield residual analysis")
-    result = {
-        "available": False,
-        "training_cows": [],
-        "records": [],
-        "error": "乳量殘差分析暫時無法使用。",
-    }
+    result = _unavailable_yield_residuals(
+        "乳量殘差分析暫時無法使用，請確認 DHI_DIR 與 MILK_DIR 的資料掛載及欄位。"
+    )
   return {
       **result,
       "analysis_period": {
@@ -931,27 +1023,29 @@ def get_overview_summary():
   }
 
 
-@app.get("/api/overview")
-def get_overview(
-    start_date: str | None = Query(default=None),
-    end_date: str | None = Query(default=None),
-    season: str = Query(default="全部季節"),
-    cow_id: str = Query(default="ALL"),
-    herd_size: int = Query(default=40, ge=1, le=2000),
-    base_price: float = Query(default=34.0, ge=5.0, le=200.0),
+def _build_overview(
+    start_date: str | None,
+    end_date: str | None,
+    season: str,
+    cow_id: str,
+    herd_size: int,
+    base_price: float,
 ):
   herd, panel, summary = load_datasets()
   min_d = ANALYSIS_START.strftime("%Y-%m-%d")
   max_d = ANALYSIS_END.strftime("%Y-%m-%d")
 
-  s_dt = max(
-      pd.to_datetime(start_date) if start_date else ANALYSIS_START,
-      ANALYSIS_START,
-  )
-  e_dt = min(
-      pd.to_datetime(end_date) if end_date else ANALYSIS_END,
-      ANALYSIS_END,
-  )
+  try:
+    s_dt = max(
+        pd.to_datetime(start_date) if start_date else ANALYSIS_START,
+        ANALYSIS_START,
+    )
+    e_dt = min(
+        pd.to_datetime(end_date) if end_date else ANALYSIS_END,
+        ANALYSIS_END,
+    )
+  except (TypeError, ValueError) as exc:
+    raise HTTPException(status_code=400, detail="日期格式無效，請使用 YYYY-MM-DD。") from exc
   if s_dt > e_dt:
     raise HTTPException(status_code=400, detail="起始日期不能晚於結束日期")
 
@@ -959,6 +1053,22 @@ def get_overview(
   cow_id = cow_id.strip()
   available_data_range = None
   if cow_id != "ALL":
+    required_panel_columns = {
+        "牛号", "date", "season", "daily_milk", "milk_slope_per_day",
+        "day_gap", "prev_date", "milk_deviation_7d",
+        "milk_deviation_cold_season", "milk_7d_prior_mean",
+        "cold_season_baseline",
+    }
+    missing_panel_columns = required_panel_columns - set(panel.columns)
+    if missing_panel_columns:
+      raise HTTPException(
+          status_code=503,
+          detail=(
+              "個體乳量資料不可用，缺少欄位："
+              f"{'、'.join(sorted(missing_panel_columns))}。"
+              "請確認 MILK_DIR 已掛載 milk_panel_individual.csv。"
+          ),
+      )
     individual_records = panel[panel["牛号"] == cow_id].copy()
     available_data_range = panel.attrs.get("cow_data_ranges", {}).get(cow_id)
     target_df = individual_records
@@ -1186,6 +1296,50 @@ def get_overview(
       "has_drop_days": neg_slope is not None,
       "records": records,
   }
+
+
+@app.get("/api/overview")
+def get_overview(
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    season: str = Query(default="全部季節"),
+    cow_id: str = Query(default="ALL"),
+    herd_size: int = Query(default=40, ge=1, le=2000),
+    base_price: float = Query(default=34.0, ge=5.0, le=200.0),
+):
+  try:
+    return _build_overview(
+        start_date, end_date, season, cow_id, herd_size, base_price
+    )
+  except HTTPException as exc:
+    if exc.status_code < 500:
+      raise
+    logger.exception("Overview data unavailable for cow_id=%s", cow_id)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "error": {
+                "code": "overview_unavailable",
+                "message": str(exc.detail),
+            },
+        },
+    )
+  except Exception:
+    logger.exception("Failed to build overview for cow_id=%s", cow_id)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error": {
+                "code": "overview_unavailable",
+                "message": (
+                    "個體牛隻乳量分析暫時無法使用，請確認 MILK_DIR、"
+                    "DATA_DIR 與牛舍資料是否已掛載。"
+                    if cow_id != "ALL"
+                    else "乳量總覽暫時無法使用，請稍後重試。"
+                ),
+            },
+        },
+    )
 
 
 @app.get("/api/forecast")

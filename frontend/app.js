@@ -240,9 +240,9 @@ async function queryHistory() {
     historyQueried = false;
     lastHistoryParams = null;
     renderTable();
-    context.textContent =
-      `目前檢視：${targetLabel} ｜ 日期區間：${params.start_date} ～ ${params.end_date} ｜ 查詢失敗，舊資料已清除。`;
-    showError(`歷史明細查詢失敗：${error.message}`);
+    const message = `歷史明細查詢失敗：${error.message}`;
+    showRetryError(context, new Error(message), queryHistory);
+    showError(message);
   } finally {
     button.disabled = false;
   }
@@ -1483,8 +1483,7 @@ async function loadYieldResiduals() {
     yieldResidualData = await fetchJson("/api/yield-residuals");
     renderYieldResiduals();
   } catch (error) {
-    note.textContent = `LMM 乳量殘差載入失敗：${error.message}`;
-    showError(`DHI／LMM 分析載入失敗：${error.message}`);
+    showRetryError(note, error, loadYieldResiduals);
   }
 }
 
@@ -1800,11 +1799,17 @@ function renderYieldResiduals() {
   const records = data.records || [];
   const select = document.getElementById("yield-residual-cow-select");
   if (!data.available) {
-    note.textContent = data.reason || "LMM 無法估計；請檢查 DHI 與舒適期資料。";
+    showRetryError(
+      note,
+      new Error(data.reason || data.error || "LMM 無法估計；請檢查 DHI 與舒適期資料。"),
+      loadYieldResiduals,
+    );
     kpis.innerHTML = "";
     associations.innerHTML = "";
     document.getElementById("yield-residual-association-summary").textContent = "";
     document.getElementById("yield-residual-association-grid").innerHTML = "";
+    select.replaceChildren(new Option("目前沒有可用的個體資料", ""));
+    select.disabled = true;
     yieldResidualAssociationCharts.forEach((chart) => chart.dispose());
     yieldResidualAssociationCharts = [];
     if (yieldResidualChart) yieldResidualChart.clear();
@@ -1815,6 +1820,7 @@ function renderYieldResiduals() {
   const previousCow = select.value;
   const cowIds = [...new Set(records.map((row) => row.cow_id).filter(Boolean))]
     .sort((a, b) => String(a).localeCompare(String(b)));
+  select.disabled = false;
   select.innerHTML = [
     '<option value="">選擇個體牛隻</option>',
     ...cowIds.map((cowId) =>
